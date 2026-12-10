@@ -43,7 +43,11 @@
     <section class="panel queue-panel">
       <div class="panel-head">
         <h2>Decision queue</h2>
-        <span class="muted" id="queueNote">outbound flights with connecting passengers at risk</span>
+        <span class="muted" id="queueNote">outbound flights at risk</span>
+      </div>
+      <div class="queue-tools">
+        <div id="queueFilters" class="segmented" role="group" aria-label="Filter decisions"></div>
+        <button id="expandAll" class="btn small ghost" type="button">Expand all</button>
       </div>
       <div class="gauge-legend" aria-hidden="true">
         <span><i class="sw ok"></i>escort only</span><span><i class="sw hold"></i>hold within cap</span><span><i class="sw over"></i>beyond cap</span><span><i class="tick"></i>hold cap</span>

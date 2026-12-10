@@ -229,12 +229,35 @@ function guardLine(c) {
   return `<span class="muted">${esc(g.reasons?.[0] || '')}</span>`;
 }
 
+const kindOf = (c) => (!c.decision ? 'pending' : String(c.decision.decision).toUpperCase() === 'HOLD' ? 'hold' : 'go');
+
+// Decision queue view: which filter is on and which cards are open. Kept across the 2 s re-renders.
+const queueView = { filter: 'all', open: new Set(), seeded: false };
+const FILTERS = [
+  ['all', 'All', () => true],
+  ['hold', 'Hold', (c) => kindOf(c) === 'hold'],
+  ['go', 'Go', (c) => kindOf(c) === 'go'],
+  ['review', 'Review', (c) => c.guardrail?.verdict === 'REVIEW' || kindOf(c) === 'pending'],
+];
+
 function card(c, policy) {
   const d = c.decision;
   const b = c.baseline;
-  const kind = !d ? 'pending' : String(d.decision).toUpperCase() === 'HOLD' ? 'hold' : 'go';
+  const kind = kindOf(c);
   const mins = c.minutesToDeparture;
   const when = mins == null ? '' : mins >= 0 ? `departs in <b>${mins} min</b>` : `<b>${-mins} min</b> past STD`;
+  const pill = !d
+    ? '<span class="pill pending">DECIDING…</span>'
+    : kind === 'hold'
+      ? `<span class="pill hold">HOLD ${d.holdMinutes} MIN</span>`
+      : '<span class="pill go">DEPART ON TIME</span>';
+  const g = c.guardrail?.verdict;
+  const flag =
+    g === 'APPLIED' ? '<span class="tag ok">✓ approved</span>'
+    : g === 'OVERRIDDEN' ? '<span class="tag hold">overridden</span>'
+    : g === 'REVIEW' ? '<span class="tag hold">⚠ review</span>'
+    : c.decisionStale ? '<span class="tag hold">re-assessing</span>'
+    : '';
   const verdict = !d
     ? `<div class="verdict pending"><div class="big">DECIDING…</div><div class="small">cost model: ${b.decision === 'HOLD' ? `hold ${b.holdMinutes} min` : 'go'}</div></div>`
     : kind === 'hold'
@@ -254,18 +277,23 @@ function card(c, policy) {
   const trace = d?.requestId ? `<button class="btn small ghost" data-trace="${esc(d.requestId)}">Agent trace</button>` : '';
   const source = d ? `<span class="agent-tag">${d.simulated ? 'simulated agent' : 'hold_or_go_agent'}${d.latencyMs ? ` · ${(d.latencyMs / 1000).toFixed(1)} s` : ''}${d.decidedAt ? ` · ${hhmm(d.decidedAt)}` : ''}</span>` : '';
   const stale = c.decisionStale ? `<span class="tag hold" title="The agent saw ${d.paxAtRiskSeen} pax; ${c.paxAtRisk} now at risk">re-assessing</span>` : '';
-  return `<article class="card ${kind}">
-    <div class="card-head">
-      <div class="flight">${esc(flightNo(c.outboundFlightId))}<span class="arrow">${esc(HUB.code)} →</span>${esc(c.destination)} <span class="tag">${esc(String(c.status).toLowerCase())}</span></div>
-      <div class="when"><span class="nowrap">STD ${hhmm(c.std)}</span> · <span class="nowrap">${when}</span><br><span class="num">${c.paxAtRisk} connecting pax at risk</span></div>
+  const id = c.outboundFlightId;
+  return `<details class="card ${kind}" data-card="${esc(id)}"${queueView.open.has(id) ? ' open' : ''}>
+    <summary class="card-sum">
+      <span class="chev" aria-hidden="true"></span>
+      <span class="flight"><span class="nowrap">${esc(flightNo(id))} <span class="arrow">${esc(HUB.code)} →</span> ${esc(c.destination)}</span> <span class="tag">${esc(String(c.status).toLowerCase())}</span>${flag}</span>
+      ${pill}
+      <span class="sum-line"><span class="nowrap">STD ${hhmm(c.std)}</span> · <span class="nowrap">${when}</span> · <span class="nowrap"><b>${c.paxAtRisk}</b> pax at risk</span> · <span class="nowrap">${c.banks.length} inbound</span>${d ? ` · <span class="nowrap">net <b>${money(d.netBenefit)}</b></span>` : ''}</span>
+    </summary>
+    <div class="card-body">
+      <div class="banks">${c.banks.map((x) => bankRow(x, policy, b.maxHoldMinutes)).join('')}</div>
+      <div class="decision">${verdict}<div>${metrics}<div class="guard">${guardLine(c)} ${source} ${stale}</div></div></div>
+      <div class="actions">${trace}
+        <button class="btn small ghost" data-override="${esc(id)}" ${!d || acted ? 'disabled' : ''}>Override</button>
+        <button class="btn small primary" data-approve="${esc(id)}" ${!d || acted ? 'disabled' : ''}>${kind === 'hold' ? 'Approve hold' : 'Approve plan'}</button>
+      </div>
     </div>
-    <div class="banks">${c.banks.map((x) => bankRow(x, policy, b.maxHoldMinutes)).join('')}</div>
-    <div class="decision">${verdict}<div>${metrics}<div class="guard">${guardLine(c)} ${source} ${stale}</div></div></div>
-    <div class="actions">${trace}
-      <button class="btn small ghost" data-override="${esc(c.outboundFlightId)}" ${!d || acted ? 'disabled' : ''}>Override</button>
-      <button class="btn small primary" data-approve="${esc(c.outboundFlightId)}" ${!d || acted ? 'disabled' : ''}>${kind === 'hold' ? 'Approve hold' : 'Approve plan'}</button>
-    </div>
-  </article>`;
+  </details>`;
 }
 
 function renderQueue(s) {
@@ -276,11 +304,37 @@ function renderQueue(s) {
     banner.innerHTML = 'The <b>hold_or_go_agent</b> pipeline is not deployed yet (no <span class="mono">hold_decisions</span> Lightning Table). Showing at-risk banks and the cost-model baseline. Run <span class="mono">npm run deploy</span>.';
   } else banner.hidden = true;
   const cands = s.candidates || [];
-  $('queueNote').textContent = `${cands.length} outbound flights with connecting passengers at risk`;
-  $('queue').innerHTML = cands.length
-    ? cands.slice(0, 30).map((c) => card(c, s.policy)).join('')
-    : '<div class="empty">No connections at risk right now. The agent is watching every inbound ETA.</div>';
+  $('queueNote').textContent = `${cands.length} outbound flights at risk · soonest first`;
+  $('queueFilters').innerHTML = FILTERS.map(
+    ([key, label, match]) =>
+      `<button type="button" class="seg${queueView.filter === key ? ' on' : ''}" data-filter="${key}" aria-pressed="${queueView.filter === key}">${label} <span class="n">${cands.filter(match).length}</span></button>`,
+  ).join('');
+  const shown = cands.filter(FILTERS.find(([key]) => key === queueView.filter)[2]).slice(0, 30);
+  // Open the most urgent card the first time there is one; after that the controller decides.
+  if (!queueView.seeded && shown.length) {
+    queueView.open.add(shown[0].outboundFlightId);
+    queueView.seeded = true;
+  }
+  const allOpen = shown.length > 0 && shown.every((c) => queueView.open.has(c.outboundFlightId));
+  $('expandAll').textContent = allOpen ? 'Collapse all' : 'Expand all';
+  $('expandAll').disabled = !shown.length;
+  $('queue').innerHTML = shown.length
+    ? shown.map((c) => card(c, s.policy)).join('')
+    : `<div class="empty">${cands.length ? 'No flights in this view.' : 'No connections at risk right now. The agent is watching every inbound ETA.'}</div>`;
 }
+
+// <details> toggles do not bubble: listen in the capture phase.
+document.addEventListener(
+  'toggle',
+  (e) => {
+    const id = e.target?.dataset?.card;
+    if (!id) return;
+    if (e.target.open) queueView.open.add(id);
+    else queueView.open.delete(id);
+    if (state) $('expandAll').textContent = [...document.querySelectorAll('#queue details')].every((x) => x.open) ? 'Collapse all' : 'Expand all';
+  },
+  true,
+);
 
 function renderHotels(hotels, k) {
   $('hotels').innerHTML = hotels
@@ -303,6 +357,18 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.trace) return openTrace(t.dataset.trace);
+  if (t.dataset.filter) {
+    queueView.filter = t.dataset.filter;
+    if (state) renderQueue(state);
+    $('queue').scrollTop = 0;
+    return;
+  }
+  if (t.id === 'expandAll') {
+    const cards = [...document.querySelectorAll('#queue details')];
+    const open = !cards.every((x) => x.open);
+    for (const x of cards) x.open = open; // each fires a toggle event, which updates queueView.open
+    return;
+  }
   const approve = t.dataset.approve;
   const override = t.dataset.override;
   if (!approve && !override) return;

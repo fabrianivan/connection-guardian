@@ -68,7 +68,8 @@ select, input { background: var(--panel-2); color: var(--text); border: 1px soli
   gap: 16px; padding: 16px 20px; align-items: start;
 }
 .radar-panel { grid-area: radar; position: sticky; top: var(--sticky-top); }
-.queue-panel { grid-area: queue; container-type: inline-size; min-width: 0; }
+.queue-panel { grid-area: queue; container-type: inline-size; min-width: 0; position: sticky; top: var(--sticky-top); display: flex; flex-direction: column; max-height: calc(100vh - var(--sticky-top) - 16px); }
+.queue-panel .queue { overflow: auto; min-height: 0; margin-right: -6px; padding-right: 6px; scrollbar-width: thin; scrollbar-color: #2b3a5c transparent; }
 .side { grid-area: side; display: grid; gap: 16px; position: sticky; top: var(--sticky-top); max-height: calc(100vh - var(--sticky-top) - 16px); overflow: auto; scrollbar-width: thin; scrollbar-color: #2b3a5c transparent; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; min-width: 0; }
 .panel-head { display: flex; justify-content: space-between; align-items: baseline; gap: 4px 12px; margin-bottom: 10px; flex-wrap: wrap; }
@@ -98,18 +99,43 @@ select, input { background: var(--panel-2); color: var(--text); border: 1px soli
 
 /* Queue */
 .banner { background: #1c1730; border: 1px solid #3b2f6b; color: #d6ccff; padding: 10px 12px; border-radius: 10px; margin-bottom: 10px; font-size: 13px; }
-.queue { display: grid; gap: 12px; }
+.queue { display: grid; gap: 8px; align-content: start; }
 .empty { color: var(--muted); padding: 30px 10px; text-align: center; }
-.card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+.queue-tools { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.segmented { display: inline-flex; background: #0d1527; border: 1px solid var(--line); border-radius: 9px; padding: 2px; gap: 2px; }
+.seg { background: none; border: 0; color: var(--muted); font: inherit; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 7px; cursor: pointer; }
+.seg:hover { color: var(--text); }
+.seg.on { background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px #2c3c60; }
+.seg .n { color: var(--muted); font-weight: 500; font-variant-numeric: tabular-nums; margin-left: 2px; }
+
+/* Each flight is one summary line; banks, verdict and actions open below it. */
+.card { background: var(--panel-2); border: 1px solid var(--line); border-radius: 12px; }
+.card-sum {
+  list-style: none; cursor: pointer; display: grid; align-items: center; gap: 3px 10px; padding: 10px 14px;
+  grid-template-columns: 12px minmax(0, 1fr) auto; grid-template-areas: "chev flight pill" ". line line";
+  border-radius: 11px;
+}
+.card-sum::-webkit-details-marker { display: none; }
+.card-sum:hover { background: #1a2843; }
+.card-sum:focus-visible { outline: 2px solid var(--cyan); outline-offset: -2px; }
+.card-sum .chev { grid-area: chev; width: 7px; height: 7px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform .15s; }
+.card[open] > .card-sum .chev { transform: rotate(45deg) translate(-2px, -2px); }
+.card[open] > .card-sum { border-radius: 11px 11px 0 0; }
+.card-sum .flight { grid-area: flight; }
+.card-sum .pill { grid-area: pill; }
+.sum-line { grid-area: line; color: var(--muted); font-size: 12px; }
+.sum-line b { color: var(--text); font-weight: 600; }
+.card-body { padding: 4px 14px 12px; border-top: 1px solid #1d2943; }
+.pill { padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 800; letter-spacing: .03em; white-space: nowrap; }
+.pill.hold { background: #3a2a0c; color: var(--amber); border: 1px solid #6b4f1c; }
+.pill.go { background: #0c2f38; color: var(--cyan); border: 1px solid #1d5866; }
+.pill.pending { background: #1f1838; color: var(--violet); border: 1px solid #3b2f6b; }
 .card.hold { border-left: 4px solid var(--amber); }
 .card.go { border-left: 4px solid var(--cyan); }
 .card.pending { border-left: 4px solid var(--violet); }
-.card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 6px 12px; flex-wrap: wrap; }
 .flight { font-size: 16px; font-weight: 700; display: flex; align-items: center; flex-wrap: wrap; gap: 4px 6px; }
 .flight .tag { font-weight: 650; }
 .flight .arrow { color: var(--muted); font-weight: 500; }
-.when { color: var(--muted); font-size: 12px; text-align: right; margin-left: auto; }
-.when b { color: var(--text); }
 .banks { margin: 10px 0; display: grid; }
 .bank { display: grid; grid-template-columns: 84px minmax(0, 1fr) auto; gap: 5px 10px; align-items: center; font-size: 12.5px; padding: 7px 0; border-top: 1px solid #1d2943; }
 .bank:first-child { border-top: 0; padding-top: 2px; }
@@ -192,7 +218,11 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .decision { grid-template-columns: minmax(0, 1fr); }
   .verdict { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; text-align: left; }
   .bank { grid-template-columns: 74px minmax(0, 1fr) auto; }
-  .when { text-align: left; margin-left: 0; flex-basis: 100%; }
+}
+/* Phones: the verdict pill drops under the route so a long route never runs into it. */
+@container (max-width: 420px) {
+  .card-sum { grid-template-columns: 12px minmax(0, 1fr); grid-template-areas: "chev flight" ". pill" ". line"; }
+  .card-sum .pill { justify-self: start; }
 }
 
 /* Medium: radar and side panels share the left column, the queue runs down the right. */
@@ -220,5 +250,7 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .kpi { padding: 10px 12px; }
   .kpi .value { font-size: 22px; }
   .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "radar" "queue" "side"; grid-template-rows: none; gap: 12px; padding: 12px; }
+  .queue-panel { position: static; max-height: none; }
+  .queue-panel .queue { overflow: visible; margin-right: 0; padding-right: 0; }
   .foot { padding: 0 12px 16px; }
 }
