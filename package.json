@@ -1,0 +1,20 @@
+{
+  "name": "connection-guardian",
+  "version": "1.0.0",
+  "description": "Hold-or-Go: a Confluent Streaming Agent that protects connecting passengers at an airline hub, served through Lightning Tables",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node app/server/index.mjs",
+    "sim": "MODE=sim node app/server/index.mjs",
+    "test": "node --test test/",
+    "deploy": "node scripts/deploy.mjs",
+    "deploy:dry": "node scripts/deploy.mjs --dry-run",
+    "teardown": "node scripts/teardown.mjs",
+    "teardown:dry": "node scripts/teardown.mjs --dry-run"
+  },
+  "license": "MIT"
+}

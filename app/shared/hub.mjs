@@ -1,0 +1,295 @@
+// Turns rows from the hub's Lightning Tables into the dashboard's view model.
+// The same code runs on rows from Confluent Cloud (live mode) and from the simulator.
+// Pure ES module: runs in Node and in the browser.
+
+import { POLICY, evaluateHold, guardrail, holdNeeded } from './policy.mjs';
+
+export const AIRPORTS = Object.freeze({
+  SFO: [37.6188, -122.375],
+  ORD: [41.9742, -87.9073],
+  SEA: [47.4502, -122.3088],
+  LAX: [33.9416, -118.4085],
+  DEN: [39.8561, -104.6737],
+  PHX: [33.4373, -112.0078],
+  DFW: [32.8998, -97.0403],
+  ATL: [33.6407, -84.4277],
+  JFK: [40.6413, -73.7781],
+  BOS: [42.3656, -71.0096],
+  MSP: [44.8848, -93.2223],
+  LAS: [36.084, -115.1537],
+  SAN: [32.7338, -117.1933],
+  PDX: [45.5898, -122.5951],
+  SLC: [40.7899, -111.9791],
+  IAH: [29.9902, -95.3368],
+});
+
+const R_NM = 3440.065;
+const rad = (d) => (d * Math.PI) / 180;
+const deg = (r) => (r * 180) / Math.PI;
+
+export function distanceNm([lat1, lon1], [lat2, lon2]) {
+  const dLat = rad(lat2 - lat1);
+  const dLon = rad(lon2 - lon1);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return 2 * R_NM * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
+export function bearingDeg([lat1, lon1], [lat2, lon2]) {
+  const y = Math.sin(rad(lon2 - lon1)) * Math.cos(rad(lat2));
+  const x = Math.cos(rad(lat1)) * Math.sin(rad(lat2)) - Math.sin(rad(lat1)) * Math.cos(rad(lat2)) * Math.cos(rad(lon2 - lon1));
+  return (deg(Math.atan2(y, x)) + 360) % 360;
+}
+
+/** Point at a distance (nm) and bearing (deg) from a start point. */
+export function destinationPoint([lat, lon], bearing, distNm) {
+  const d = distNm / R_NM;
+  const b = rad(bearing);
+  const lat1 = rad(lat);
+  const lon1 = rad(lon);
+  const lat2 = Math.asin(Math.sin(lat1) * Math.cos(d) + Math.cos(lat1) * Math.sin(d) * Math.cos(b));
+  const lon2 = lon1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(lat1), Math.cos(d) - Math.sin(lat1) * Math.sin(lat2));
+  return [deg(lat2), ((deg(lon2) + 540) % 360) - 180];
+}
+
+// Lightning Tables return TIMESTAMP values as "YYYY-MM-DD HH:MM:SS.ffffff" (UTC in this dataset).
+export function parseTs(v) {
+  if (v == null || v === '') return null;
+  if (typeof v === 'number') return v;
+  const s = String(v).trim().replace(' ', 'T');
+  const iso = /[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : `${s.slice(0, 23)}Z`;
+  const t = Date.parse(iso);
+  return Number.isNaN(t) ? null : t;
+}
+
+export function formatTs(ms) {
+  const d = new Date(ms);
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}.000000`;
+}
+
+const num = (v, d = null) => {
+  if (v == null || v === '') return d;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : d;
+};
+
+const GROUND_STAGES = new Set(['LANDED', 'AT_GATE', 'PARKED', 'ARRIVED', 'SCHEDULED', 'CANCELLED']);
+const GONE = new Set(['DEPARTED', 'LANDED', 'CANCELLED', 'ARRIVED', 'IN_AIR']);
+
+/** Group HIGH-risk passenger_state rows into connection banks per outbound flight. */
+export function banksFromPassengers(passengers) {
+  const byOutbound = new Map();
+  for (const p of passengers) {
+    if (String(p.risk).toUpperCase() !== 'HIGH' || !p.connecting_flight_id) continue;
+    const out = p.connecting_flight_id;
+    if (!byOutbound.has(out)) byOutbound.set(out, new Map());
+    const banks = byOutbound.get(out);
+    const k = p.inbound_flight_id;
+    const conn = num(p.connection_minutes, 0);
+    const b = banks.get(k) || { inboundFlightId: k, pax: 0, connectionMin: conn, inboundEta: p.inbound_estimated_arrival, finalDestination: p.final_destination };
+    b.pax += 1;
+    b.connectionMin = Math.min(b.connectionMin, conn);
+    banks.set(k, b);
+  }
+  return byOutbound;
+}
+
+/** Group connection_banks rows (written by Flink, one row per inbound->outbound bank) by outbound flight. */
+export function banksFromConnectionRows(rows) {
+  const byOutbound = new Map();
+  for (const r of rows) {
+    const out = r.outbound_flight_id || String(r.key).split('|')[0];
+    if (!byOutbound.has(out)) byOutbound.set(out, { info: r, banks: [] });
+    byOutbound.get(out).banks.push({
+      inboundFlightId: r.inbound_flight_id,
+      pax: num(r.pax, 0),
+      connectionMin: num(r.connection_min, 0),
+      inboundEta: r.inbound_eta,
+      origin: r.inbound_origin,
+    });
+  }
+  return byOutbound;
+}
+
+/** Next departure from the hub to `destination` after `afterMs`. */
+export function nextDeparture(flightRows, destination, afterMs, excludeKey) {
+  let best = null;
+  for (const f of flightRows) {
+    if (f.origin !== POLICY.hub || f.destination !== destination || f.key === excludeKey) continue;
+    if (String(f.status).toUpperCase() === 'CANCELLED') continue;
+    const std = parseTs(f.scheduled_departure);
+    if (std == null || std <= afterMs) continue;
+    if (!best || std < best.std) best = { flightId: f.key, std };
+  }
+  return best;
+}
+
+function agentDecisionFromRow(r) {
+  if (!r) return null;
+  return {
+    requestId: r.request_id,
+    agentStatus: r.agent_status,
+    decision: r.decision,
+    holdMinutes: num(r.hold_minutes, 0),
+    paxProtected: num(r.pax_protected, 0),
+    paxToReaccommodate: num(r.pax_to_reaccommodate, 0),
+    misconnectCostPerPax: num(r.misconnect_cost_per_pax_usd),
+    holdCost: num(r.hold_cost_usd),
+    misconnectCostAvoided: num(r.misconnect_cost_avoided_usd),
+    netBenefit: num(r.net_benefit_usd),
+    alternativeFlightId: r.alternative_flight_id || null,
+    hotelName: r.hotel_name || null,
+    hotelRoomsToBlock: num(r.hotel_rooms_to_block, 0),
+    confidence: num(r.confidence),
+    rationale: r.rationale || '',
+    messageProtected: r.passenger_message_protected || '',
+    messageReaccommodated: r.passenger_message_reaccommodated || '',
+    paxAtRiskSeen: num(r.pax_at_risk),
+    triggerInboundFlightId: r.trigger_inbound_flight_id || null,
+    decidedAt: r.decided_at || null,
+    latencyMs: num(r.latency_ms),
+    simulated: Boolean(r.simulated),
+  };
+}
+
+/**
+ * Build the dashboard view.
+ * @param {object} t rows by table name: flight_status, flight_telemetry, passenger_state (HIGH risk rows),
+ *                   hotel_inventory, connection_banks (optional), hold_decisions (optional)
+ */
+export function buildHubView(t, { nowMs = Date.now(), actions = {} } = {}) {
+  const flights = t.flight_status || [];
+  const flightById = new Map(flights.map((f) => [f.key, f]));
+  const telemetry = t.flight_telemetry || [];
+  const telemetryById = new Map(telemetry.map((r) => [r.key, r]));
+  const hotels = (t.hotel_inventory || []).map((h) => ({
+    name: h.key,
+    available: num(h.available_rooms, 0),
+    rate: num(h.nightly_rate, 0),
+    asOf: h.as_of,
+  }));
+  const decisionsByFlight = new Map((t.hold_decisions || []).map((d) => [d.outbound_flight_id || d.key, d]));
+
+  // Connection banks: from Flink's connection_banks table when the pipeline is deployed,
+  // otherwise aggregated here from HIGH-risk passenger_state rows.
+  const bankMap = new Map();
+  const candidateRows = new Map();
+  if (t.connection_banks && t.connection_banks.length) {
+    for (const [out, { info, banks }] of banksFromConnectionRows(t.connection_banks)) {
+      bankMap.set(out, banks);
+      candidateRows.set(out, info);
+    }
+  } else {
+    for (const [out, banks] of banksFromPassengers(t.passenger_state || [])) bankMap.set(out, [...banks.values()]);
+  }
+
+  const candidates = [];
+  for (const [outId, banks] of bankMap) {
+    const f = flightById.get(outId) || {};
+    const cr = candidateRows.get(outId) || {};
+    const status = f.status || cr.outbound_status || 'UNKNOWN';
+    if (GONE.has(String(status).toUpperCase())) continue;
+    const destination = f.destination || cr.destination || banks[0]?.finalDestination || '?';
+    const std = parseTs(f.scheduled_departure || cr.outbound_std);
+    const etd = parseTs(f.estimated_departure || cr.outbound_etd) ?? std;
+    const alt = std != null ? nextDeparture(flights, destination, std, outId) : null;
+    const alternativeWaitMin = alt ? Math.round((alt.std - std) / 60000) : null;
+    const baseline = evaluateHold({ banks, outboundStatus: status, alternativeWaitMin, hotels });
+    const agentRow = decisionsByFlight.get(outId);
+    const decision = agentDecisionFromRow(agentRow);
+    const enrichedBanks = baseline.banks.map((b) => {
+      const tel = telemetryById.get(b.inboundFlightId) || {};
+      const inF = flightById.get(b.inboundFlightId) || {};
+      return {
+        ...b,
+        origin: inF.origin || b.origin || null,
+        inboundStage: tel.stage || inF.status || null,
+        holdEndsAt: tel.hold_ends_at || null,
+        inboundEta: b.inboundEta || inF.estimated_arrival || null,
+      };
+    });
+    candidates.push({
+      outboundFlightId: outId,
+      destination,
+      std: std != null ? new Date(std).toISOString() : null,
+      etd: etd != null ? new Date(etd).toISOString() : null,
+      minutesToDeparture: std != null ? Math.round((std - nowMs) / 60000) : null,
+      status,
+      paxAtRisk: baseline.paxAtRisk,
+      banks: enrichedBanks,
+      alternative: alt ? { flightId: alt.flightId, std: new Date(alt.std).toISOString(), waitMin: alternativeWaitMin } : null,
+      baseline: { ...baseline, banks: undefined },
+      decision,
+      decisionStale: Boolean(decision && decision.paxAtRiskSeen != null && decision.paxAtRiskSeen !== baseline.paxAtRisk && !actions[outId]),
+      guardrail: actions[outId]
+        ? { verdict: actions[outId].action === 'APPROVE' ? 'APPLIED' : 'OVERRIDDEN', reasons: [] }
+        : guardrail(decision, baseline),
+      action: actions[outId] || null,
+    });
+  }
+  candidates.sort((a, b) => (a.minutesToDeparture ?? 1e9) - (b.minutesToDeparture ?? 1e9));
+
+  // Flights for the approach radar.
+  const hub = AIRPORTS[POLICY.hub];
+  const radar = [];
+  for (const r of telemetry) {
+    const stage = String(r.stage || '').toUpperCase();
+    if (GROUND_STAGES.has(stage)) continue;
+    const lat = num(r.latitude);
+    const lon = num(r.longitude);
+    if (lat == null || lon == null) continue;
+    const f = flightById.get(r.key) || {};
+    const inbound = f.destination ? f.destination === POLICY.hub : true;
+    radar.push({
+      id: r.key,
+      flight: String(r.key).split('-')[0],
+      origin: f.origin || null,
+      destination: f.destination || null,
+      inbound,
+      stage,
+      lat,
+      lon,
+      distanceFromHubNm: Math.round(distanceNm(hub, [lat, lon])),
+      bearingFromHub: Math.round(bearingDeg(hub, [lat, lon])),
+      distanceToGoNm: num(r.distance_to_go_nm) != null ? Math.round(num(r.distance_to_go_nm)) : null,
+      altitudeFt: num(r.altitude_ft),
+      groundSpeedKt: num(r.ground_speed_kt) != null ? Math.round(num(r.ground_speed_kt)) : null,
+      holdEndsAt: r.hold_ends_at || null,
+      status: f.status || null,
+      eta: f.estimated_arrival || null,
+      delayMin:
+        f.estimated_arrival && f.scheduled_arrival
+          ? Math.round((parseTs(f.estimated_arrival) - parseTs(f.scheduled_arrival)) / 60000)
+          : null,
+    });
+  }
+
+  const decided = candidates.filter((c) => c.decision && String(c.decision.agentStatus || 'SUCCESS').toUpperCase() === 'SUCCESS');
+  const holds = decided.filter((c) => String(c.decision.decision).toUpperCase() === 'HOLD');
+  const kpis = {
+    paxAtRisk: candidates.reduce((s, c) => s + c.paxAtRisk, 0),
+    outboundAtRisk: candidates.length,
+    flightsHolding: radar.filter((r) => r.stage === 'HOLDING').length,
+    decisions: decided.length,
+    holds: holds.length,
+    departs: decided.length - holds.length,
+    paxProtected: decided.reduce((s, c) => s + (c.decision.paxProtected || 0) + (c.baseline.paxAssisted || 0), 0),
+    paxToReaccommodate: decided.reduce((s, c) => s + (c.decision.paxToReaccommodate || 0), 0),
+    netBenefit: decided.reduce((s, c) => s + Math.max(0, c.decision.netBenefit || 0), 0),
+    roomsToBlock: decided.reduce((s, c) => s + (c.decision.hotelRoomsToBlock || 0), 0),
+    hotelRoomsAvailable: hotels.reduce((s, h) => s + h.available, 0),
+    needsReview: candidates.filter((c) => c.guardrail.verdict === 'REVIEW').length,
+    medianDecisionLatencyMs: median(decided.map((c) => c.decision.latencyMs).filter((x) => x != null)),
+  };
+
+  return { kpis, candidates, radar, hotels, policy: POLICY };
+}
+
+function median(xs) {
+  if (!xs.length) return null;
+  const s = [...xs].sort((a, b) => a - b);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
+}
+
+export { holdNeeded, POLICY };

@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Connection Guardian · SFO Hold-or-Go</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="14" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="16" cy="16" r="8" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".6"/><path d="M16 4 L19 16 L16 14 L13 16 Z" fill="currentColor"/></svg>
+      <div>
+        <h1>Connection Guardian</h1>
+        <p class="sub">SFO hub · Hold-or-Go Streaming Agent on Confluent Intelligence</p>
+      </div>
+    </div>
+    <div class="status">
+      <span id="mode" class="badge">connecting…</span>
+      <span id="fresh" class="muted"></span>
+      <span id="clock" class="clock"></span>
+      <div id="simControls" class="sim-controls" hidden>
+        <button id="disrupt" class="btn warn" title="Put three arriving flights into a holding pattern">⛈ Inject ATC hold</button>
+        <label class="speed">Speed
+          <select id="speed"><option value="1">1×</option><option value="5">5×</option><option value="15">15×</option></select>
+        </label>
+      </div>
+    </div>
+  </header>
+
+  <section class="kpis" id="kpis" aria-label="Hub KPIs"></section>
+
+  <main class="grid">
+    <section class="panel radar-panel">
+      <div class="panel-head"><h2>Approach radar</h2><span class="muted" id="radarNote">flight_telemetry</span></div>
+      <svg id="radar" viewBox="-200 -200 400 400" role="img" aria-label="Flights around SFO"></svg>
+      <ul class="legend">
+        <li><i class="dot in"></i>Inbound</li><li><i class="dot hold"></i>Holding</li><li><i class="dot out"></i>Outbound</li>
+      </ul>
+      <div id="holdingList" class="holding-list"></div>
+    </section>
+
+    <section class="panel queue-panel">
+      <div class="panel-head">
+        <h2>Decision queue</h2>
+        <span class="muted" id="queueNote">outbound flights with connecting passengers at risk</span>
+      </div>
+      <div id="pipelineBanner" class="banner" hidden></div>
+      <div id="queue" class="queue"></div>
+    </section>
+
+    <aside class="side">
+      <section class="panel">
+        <div class="panel-head"><h2>Partner hotels</h2><span class="muted">hotel_inventory</span></div>
+        <div id="hotels"></div>
+      </section>
+      <section class="panel">
+        <div class="panel-head"><h2>Passenger lookup</h2><span class="muted">point lookup</span></div>
+        <form id="paxForm" class="pax-form">
+          <input id="paxId" placeholder="Passenger id, e.g. P-1210-417-047" autocomplete="off" aria-label="Passenger id" />
+          <button class="btn" type="submit">Look up</button>
+        </form>
+        <div id="paxSamples" class="chips"></div>
+        <div id="paxResult"></div>
+      </section>
+      <section class="panel activity-panel">
+        <div class="panel-head"><h2>Activity</h2></div>
+        <ol id="activity" class="activity"></ol>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="traceDialog">
+    <div class="dialog-head">
+      <h2>Agent trace <span id="traceId" class="muted mono"></span></h2>
+      <button class="btn ghost" id="traceClose" aria-label="Close">✕</button>
+    </div>
+    <p class="muted small">From the <span class="mono">agent_events</span> Lightning Table: every prompt, tool call and model response of <span class="mono">hold_or_go_agent</span> for this decision.</p>
+    <ol id="traceSteps" class="trace"></ol>
+  </dialog>
+
+  <footer class="foot muted small">
+    Flink computes connection banks → the Streaming Agent decides with live context from Lightning Tables (Real-Time Context Engine) → Lightning Tables serve every decision to ops, passengers and other agents.
+  </footer>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

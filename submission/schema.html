@@ -1,0 +1,155 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>Connection Guardian · schema</title><style>
+*{box-sizing:border-box}
+body{margin:0;background:#0b1220;color:#d7e1f0;font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;padding:28px 32px 32px}
+h1{margin:0;font-size:24px;color:#fff}
+.sub{color:#8ea0bb;margin:4px 0 16px}
+.flow{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 20px;font:12.5px ui-monospace,SFMono-Regular,Menlo,monospace;color:#8ea0bb}
+.flow b{color:#d7e1f0;background:#131d31;border:1px solid #24324d;border-radius:6px;padding:3px 8px;font-weight:600}
+.flow b.agent{border-color:#7c5cff;color:#cfc2ff}
+.grid{columns:3;column-gap:18px}
+.card{break-inside:avoid;background:#111a2c;border:1px solid #22304a;border-radius:10px;padding:14px 16px 6px;margin:0 0 18px}
+.card header{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+h2{margin:0 6px 0 0;font:600 17px ui-monospace,SFMono-Regular,Menlo,monospace;color:#38d3f2}
+.pill{font-size:11px;padding:2px 8px;border-radius:999px;background:#1c2942;color:#a9b8cf}
+.pill.lt{background:#173327;color:#5fe3a1}
+.card p{margin:8px 0 6px;color:#9fb0c8;font-size:12.5px}
+.file{color:#6c7d97;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px}
+pre{margin:0 0 8px;font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:pre-wrap;color:#c9d4e5}
+.kw{color:#c792ea}.ty{color:#f5b84b}.id{color:#82cfff}.str{color:#9be08a}.cmt{color:#64748b}
+</style></head><body>
+<h1>Connection Guardian · Hold-or-Go at the SFO hub</h1>
+<div class="sub">Flink SQL table schema on Confluent Cloud: the tables the pipeline and the Streaming Agent write. All are Lightning-enabled; the ops dashboard and the agent read them through Lightning Tables.</div>
+<div class="flow"><b>flight_status</b>+<b>passenger_itineraries</b>→<b>connection_banks</b>→<b class="agent">hold_or_go_agent · Streaming Agent + RTCE tool</b>→<b>hold_decisions</b>→<b>passenger_outcomes</b>·<b>hub_kpis</b>·<b>agent_events</b></div>
+<div class="grid">
+<section class="card">
+  <header><h2>connection_banks</h2><span class="pill">Flink SQL join</span><span class="pill lt">Lightning Table</span></header>
+  <p>One row per (outbound, inbound) group of at-risk connecting passengers. Each change triggers the agent. <span class="file">flink/02_connection_banks.sql</span></p>
+  <pre><span class="kw">CREATE</span> <span class="kw">TABLE</span> <span class="kw">IF</span> <span class="kw">NOT</span> <span class="kw">EXISTS</span> connection_banks (
+  <span class="id">`key`</span>                <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span> <span class="kw">COMMENT</span> <span class="str">'&lt;outbound flight id&gt;|&lt;inbound flight id&gt;'</span>,
+  <span class="id">`outbound_flight_id`</span> <span class="ty">STRING</span>,
+  <span class="id">`destination`</span>        <span class="ty">STRING</span>,
+  <span class="id">`outbound_std`</span>       <span class="ty">TIMESTAMP</span>(6),
+  <span class="id">`outbound_etd`</span>       <span class="ty">TIMESTAMP</span>(6),
+  <span class="id">`outbound_status`</span>    <span class="ty">STRING</span>,
+  <span class="id">`inbound_flight_id`</span>  <span class="ty">STRING</span>,
+  <span class="id">`inbound_origin`</span>     <span class="ty">STRING</span>,
+  <span class="id">`inbound_eta`</span>        <span class="ty">TIMESTAMP</span>(6),
+  <span class="id">`inbound_status`</span>     <span class="ty">STRING</span>,
+  <span class="id">`pax`</span>                <span class="ty">BIGINT</span> <span class="kw">COMMENT</span> <span class="str">'connecting passengers in this bank'</span>,
+  <span class="id">`connection_min`</span>     <span class="ty">INT</span> <span class="kw">COMMENT</span> <span class="str">'outbound ETD minus inbound ETA, floored to 5 minutes'</span>,
+  <span class="id">`hold_needed_min`</span>    <span class="ty">INT</span> <span class="kw">COMMENT</span> <span class="str">'30-minute assisted connection minus connection_min; &lt;= 0 means no hold needed'</span>,
+  <span class="kw">PRIMARY</span> <span class="kw">KEY</span> (<span class="id">`key`</span>) <span class="kw">NOT</span> <span class="kw">ENFORCED</span>
+)
+<span class="kw">DISTRIBUTED</span> <span class="kw">BY</span> (<span class="id">`key`</span>) <span class="kw">INTO</span> 3 <span class="kw">BUCKETS</span>
+<span class="kw">WITH</span> (
+  <span class="str">'changelog.mode'</span> = <span class="str">'upsert'</span>,
+  <span class="str">'kafka.cleanup-policy'</span> = <span class="str">'compact'</span>,
+  <span class="str">'key.format'</span> = <span class="str">'raw'</span>,
+  <span class="str">'value.format'</span> = <span class="str">'avro-registry'</span>
+);</pre>
+</section>
+<section class="card">
+  <header><h2>hold_decisions</h2><span class="pill">Streaming Agent output</span><span class="pill lt">Lightning Table</span></header>
+  <p>hold_or_go_agent writes one decision per outbound flight: HOLD n min or DEPART_ON_TIME + rebooking. <span class="file">flink/03_streaming_agent.sql</span></p>
+  <pre><span class="kw">CREATE</span> <span class="kw">TABLE</span> <span class="kw">IF</span> <span class="kw">NOT</span> <span class="kw">EXISTS</span> hold_decisions (
+  <span class="id">`key`</span>                              <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span> <span class="kw">COMMENT</span> <span class="str">'outbound flight id'</span>,
+  <span class="id">`outbound_flight_id`</span>               <span class="ty">STRING</span>,
+  <span class="id">`request_id`</span>                       <span class="ty">STRING</span>,
+  <span class="id">`trigger_inbound_flight_id`</span>        <span class="ty">STRING</span>,
+  <span class="id">`agent_status`</span>                     <span class="ty">STRING</span>,
+  <span class="id">`decision`</span>                         <span class="ty">STRING</span>,
+  <span class="id">`hold_minutes`</span>                     <span class="ty">INT</span>,
+  <span class="id">`pax_at_risk`</span>                      <span class="ty">INT</span>,
+  <span class="id">`pax_protected`</span>                    <span class="ty">INT</span>,
+  <span class="id">`pax_to_reaccommodate`</span>             <span class="ty">INT</span>,
+  <span class="id">`misconnect_cost_per_pax_usd`</span>      <span class="ty">DOUBLE</span>,
+  <span class="id">`hold_cost_usd`</span>                    <span class="ty">DOUBLE</span>,
+  <span class="id">`misconnect_cost_avoided_usd`</span>      <span class="ty">DOUBLE</span>,
+  <span class="id">`net_benefit_usd`</span>                  <span class="ty">DOUBLE</span>,
+  <span class="id">`alternative_flight_id`</span>            <span class="ty">STRING</span>,
+  <span class="id">`hotel_name`</span>                       <span class="ty">STRING</span>,
+  <span class="id">`hotel_rooms_to_block`</span>             <span class="ty">INT</span>,
+  <span class="id">`confidence`</span>                       <span class="ty">DOUBLE</span>,
+  <span class="id">`rationale`</span>                        <span class="ty">STRING</span>,
+  <span class="id">`passenger_message_protected`</span>      <span class="ty">STRING</span>,
+  <span class="id">`passenger_message_reaccommodated`</span> <span class="ty">STRING</span>,
+  <span class="id">`raw_response`</span>                     <span class="ty">STRING</span>,
+  <span class="id">`decided_at`</span>                       <span class="ty">TIMESTAMP</span>(3),
+  <span class="kw">PRIMARY</span> <span class="kw">KEY</span> (<span class="id">`key`</span>) <span class="kw">NOT</span> <span class="kw">ENFORCED</span>
+)
+<span class="kw">DISTRIBUTED</span> <span class="kw">BY</span> (<span class="id">`key`</span>) <span class="kw">INTO</span> 3 <span class="kw">BUCKETS</span>
+<span class="kw">WITH</span> (
+  <span class="str">'changelog.mode'</span> = <span class="str">'upsert'</span>,
+  <span class="str">'kafka.cleanup-policy'</span> = <span class="str">'compact'</span>,
+  <span class="str">'key.format'</span> = <span class="str">'raw'</span>,
+  <span class="str">'value.format'</span> = <span class="str">'avro-registry'</span>
+);</pre>
+</section>
+<section class="card">
+  <header><h2>passenger_outcomes</h2><span class="pill">Flink SQL join</span><span class="pill lt">Lightning Table</span></header>
+  <p>Per-passenger outcome and the message they receive. <span class="file">flink/04_passenger_outcomes.sql</span></p>
+  <pre><span class="kw">CREATE</span> <span class="kw">TABLE</span> <span class="kw">IF</span> <span class="kw">NOT</span> <span class="kw">EXISTS</span> passenger_outcomes (
+  <span class="id">`key`</span>                 <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span> <span class="kw">COMMENT</span> <span class="str">'passenger id'</span>,
+  <span class="id">`inbound_flight_id`</span>   <span class="ty">STRING</span>,
+  <span class="id">`outbound_flight_id`</span>  <span class="ty">STRING</span>,
+  <span class="id">`final_destination`</span>   <span class="ty">STRING</span>,
+  <span class="id">`connection_minutes`</span>  <span class="ty">INT</span>,
+  <span class="id">`outcome`</span>             <span class="ty">STRING</span> <span class="kw">COMMENT</span> <span class="str">'PROTECTED_WITH_ASSIST | PROTECTED_BY_HOLD | REACCOMMODATE'</span>,
+  <span class="id">`hold_minutes`</span>        <span class="ty">INT</span>,
+  <span class="id">`alternative_flight_id`</span> <span class="ty">STRING</span>,
+  <span class="id">`hotel_name`</span>          <span class="ty">STRING</span>,
+  <span class="id">`message`</span>             <span class="ty">STRING</span>,
+  <span class="id">`decision_request_id`</span> <span class="ty">STRING</span>,
+  <span class="kw">PRIMARY</span> <span class="kw">KEY</span> (<span class="id">`key`</span>) <span class="kw">NOT</span> <span class="kw">ENFORCED</span>
+)
+<span class="kw">DISTRIBUTED</span> <span class="kw">BY</span> (<span class="id">`key`</span>) <span class="kw">INTO</span> 3 <span class="kw">BUCKETS</span>
+<span class="kw">WITH</span> (
+  <span class="str">'changelog.mode'</span> = <span class="str">'upsert'</span>,
+  <span class="str">'kafka.cleanup-policy'</span> = <span class="str">'compact'</span>,
+  <span class="str">'key.format'</span> = <span class="str">'raw'</span>,
+  <span class="str">'value.format'</span> = <span class="str">'avro-registry'</span>
+);</pre>
+</section>
+<section class="card">
+  <header><h2>hub_kpis</h2><span class="pill">Flink SQL aggregate</span><span class="pill lt">Lightning Table</span></header>
+  <p>Hub totals for the ops dashboard. <span class="file">flink/05_hub_kpis.sql</span></p>
+  <pre><span class="kw">CREATE</span> <span class="kw">TABLE</span> <span class="kw">IF</span> <span class="kw">NOT</span> <span class="kw">EXISTS</span> hub_kpis (
+  <span class="id">`key`</span>                        <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span> <span class="kw">COMMENT</span> <span class="str">'hub airport'</span>,
+  <span class="id">`flights_decided`</span>            <span class="ty">BIGINT</span>,
+  <span class="id">`holds`</span>                      <span class="ty">BIGINT</span>,
+  <span class="id">`departs_on_time`</span>            <span class="ty">BIGINT</span>,
+  <span class="id">`pax_at_risk`</span>                <span class="ty">BIGINT</span>,
+  <span class="id">`pax_protected`</span>              <span class="ty">BIGINT</span>,
+  <span class="id">`pax_to_reaccommodate`</span>       <span class="ty">BIGINT</span>,
+  <span class="id">`hotel_rooms_to_block`</span>       <span class="ty">BIGINT</span>,
+  <span class="id">`misconnect_cost_avoided_usd`</span> <span class="ty">DOUBLE</span>,
+  <span class="id">`net_benefit_usd`</span>            <span class="ty">DOUBLE</span>,
+  <span class="id">`failed_decisions`</span>           <span class="ty">BIGINT</span>,
+  <span class="kw">PRIMARY</span> <span class="kw">KEY</span> (<span class="id">`key`</span>) <span class="kw">NOT</span> <span class="kw">ENFORCED</span>
+)
+<span class="kw">DISTRIBUTED</span> <span class="kw">BY</span> (<span class="id">`key`</span>) <span class="kw">INTO</span> 1 <span class="kw">BUCKETS</span>
+<span class="kw">WITH</span> (
+  <span class="str">'changelog.mode'</span> = <span class="str">'upsert'</span>,
+  <span class="str">'kafka.cleanup-policy'</span> = <span class="str">'compact'</span>,
+  <span class="str">'key.format'</span> = <span class="str">'raw'</span>,
+  <span class="str">'value.format'</span> = <span class="str">'avro-registry'</span>
+);</pre>
+</section>
+<section class="card">
+  <header><h2>agent_events</h2><span class="pill">AI_RUN_AGENT log</span><span class="pill lt">Lightning Table</span></header>
+  <p>Every prompt, tool call and model response of the agent. <span class="file">flink/01_model_tools.sql</span></p>
+  <pre><span class="kw">CREATE</span> <span class="kw">TABLE</span> <span class="kw">IF</span> <span class="kw">NOT</span> <span class="kw">EXISTS</span> agent_events (
+  <span class="id">`agent_name`</span>     <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span>,
+  <span class="id">`job_id`</span>         <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span>,
+  <span class="id">`request_id`</span>     <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span>,
+  <span class="id">`statement_name`</span> <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span>,
+  <span class="id">`iteration`</span>      <span class="ty">INT</span> <span class="kw">NOT</span> <span class="kw">NULL</span>,
+  <span class="id">`type`</span>           <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span>,
+  <span class="id">`data`</span>           <span class="ty">STRING</span> <span class="kw">NOT</span> <span class="kw">NULL</span>,
+  <span class="id">`metrics`</span>        <span class="ty">STRING</span>
+) <span class="kw">WITH</span> (
+  <span class="str">'value.format'</span> = <span class="str">'avro-registry'</span>
+);</pre>
+</section>
+</div>
+</body></html>
