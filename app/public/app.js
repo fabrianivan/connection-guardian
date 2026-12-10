@@ -33,6 +33,29 @@ const hhmm = (v) => {
 const money = (n) => (n == null ? '–' : `$${Math.round(n).toLocaleString('en-US')}`);
 const signed = (n) => (n > 0 ? `+${n}` : `${n}`);
 
+// Sticky columns sit right under the header, whatever height it wraps to at this width. The queue
+// panel's height keeps its heading in view at every scroll position: on wide screens it fills the
+// window below its own top; on medium screens it sticks under the header and stops short of the
+// footer, which would otherwise push it up under the header at the end of the page.
+const topBar = document.querySelector('.top');
+const WIDE = matchMedia('(min-width: 1280px)');
+const STACKED = matchMedia('(max-width: 760px)');
+function fitLayout() {
+  const root = document.documentElement.style;
+  const sticky = topBar.offsetHeight + 10;
+  root.setProperty('--sticky-top', `${sticky}px`);
+  if (STACKED.matches) return root.removeProperty('--queue-max');
+  const grid = document.querySelector('.grid').getBoundingClientRect();
+  const gridTop = grid.top + scrollY + parseFloat(getComputedStyle(document.querySelector('.grid')).paddingTop);
+  const belowGrid = document.documentElement.scrollHeight - (grid.bottom + scrollY);
+  const max = WIDE.matches ? innerHeight - gridTop - 16 : innerHeight - sticky - belowGrid - 8;
+  root.setProperty('--queue-max', `${Math.max(420, Math.floor(max))}px`);
+}
+const layoutObserver = new ResizeObserver(fitLayout);
+layoutObserver.observe(topBar);
+layoutObserver.observe(document.getElementById('kpis'));
+addEventListener('resize', fitLayout);
+
 let state = null;
 let inflight = false;
 // Bumped on every hub switch: answers that were in flight for the previous hub are dropped.

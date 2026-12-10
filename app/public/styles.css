@@ -28,7 +28,7 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #
 .num { font-variant-numeric: tabular-nums; }
 
 .top { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 20px; border-bottom: 1px solid var(--line); background: linear-gradient(180deg, #0f1730, #0a0f1c); position: sticky; top: 0; z-index: 5; }
-.brand { display: flex; align-items: center; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 12px; flex: none; } /* title, hub and tagline never wrap; the controls do */
 .logo { width: 34px; height: 34px; color: var(--cyan); }
 .sub { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
 .brand > div { min-width: 0; }
@@ -42,9 +42,18 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #
 @keyframes blink { 50% { opacity: .25; } }
 .sim-controls { display: flex; gap: 10px; align-items: center; }
 .speed { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
-.hub-select { font-size: 12px; font-weight: 650; padding: 2px 6px; margin: 1px 2px 1px 0; border-radius: 7px; border-color: #2f4168; cursor: pointer; vertical-align: baseline; }
-.hub-select:hover:not(:disabled) { border-color: var(--cyan); }
-.hub-select:disabled { appearance: none; cursor: default; opacity: 1; padding: 2px 8px; }
+.title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+/* Hub switcher: a chip beside the title, as wide as the hub shown (field-sizing where supported). */
+.hub-select {
+  -webkit-appearance: none; appearance: none; field-sizing: content;
+  font-size: 12px; font-weight: 650; line-height: 1.3; color: var(--cyan);
+  padding: 3px 24px 3px 10px; border: 1px solid #1d5866; border-radius: 999px; cursor: pointer;
+  background: #0c2533 url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%2338d3f2' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center / 9px 6px;
+}
+.hub-select:hover:not(:disabled) { border-color: var(--cyan); background-color: #0f2d3e; }
+.hub-select:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.hub-select:disabled { padding-right: 10px; background-image: none; cursor: default; opacity: 1; }
+.hub-select option { color: var(--text); background: var(--panel-2); }
 select, input { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
 
 .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; font-weight: 600; cursor: pointer; }
@@ -71,7 +80,7 @@ select, input { background: var(--panel-2); color: var(--text); border: 1px soli
   gap: 16px; padding: 16px 20px; align-items: start;
 }
 .radar-panel { grid-area: radar; position: sticky; top: var(--sticky-top); }
-.queue-panel { grid-area: queue; container-type: inline-size; min-width: 0; position: sticky; top: var(--sticky-top); display: flex; flex-direction: column; max-height: calc(100vh - var(--sticky-top) - 16px); }
+.queue-panel { grid-area: queue; container-type: inline-size; min-width: 0; position: sticky; top: var(--sticky-top); display: flex; flex-direction: column; max-height: var(--queue-max, calc(100vh - var(--sticky-top) - 16px)); }
 .queue-panel .queue { overflow: auto; min-height: 0; margin-right: -6px; padding-right: 6px; scrollbar-width: thin; scrollbar-color: #2b3a5c transparent; }
 .side { grid-area: side; display: grid; gap: 16px; position: sticky; top: var(--sticky-top); max-height: calc(100vh - var(--sticky-top) - 16px); overflow: auto; scrollbar-width: thin; scrollbar-color: #2b3a5c transparent; }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; min-width: 0; }
@@ -253,6 +262,11 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .queue-panel .queue-tools #expandAll { margin-left: auto; }
 }
 
+/* Narrow tablets: the brand keeps its line, so drop the source line rather than stack the controls. */
+@media (max-width: 860px) {
+  .status #fresh { display: none; }
+}
+
 /* Medium: radar and side panels share the left column, the queue runs down the right. */
 @media (max-width: 1279px) {
   .grid {
@@ -272,7 +286,7 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
      source line and the tagline are dropped: the badge says Simulation or Live. */
   .top { position: static; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; }
   .brand h1 { font-size: 18px; }
-  .sub #sub, .status #fresh { display: none; }
+  #sub, .status #fresh { display: none; }
   .status { justify-content: flex-start; gap: 8px; }
   .status .clock { order: 1; margin-left: auto; }
   .sim-controls { order: 3; flex-basis: 100%; }
