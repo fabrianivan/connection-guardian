@@ -56,16 +56,21 @@ function render(s) {
 function renderHeader(s) {
   const live = s.mode === 'live';
   $('mode').className = `badge ${live ? 'live' : 'sim'}`;
-  $('mode').textContent = live ? 'Live' : s.transport === 'browser' ? 'SIMULATION · runs in your browser' : 'SIMULATION · no Confluent credentials';
+  const browser = s.transport === 'browser';
+  $('mode').textContent = live ? 'Live' : 'Simulation';
   // The data source stays one hover away.
-  $('mode').title = live ? `Lightning Tables via ${s.transport === 'mcp' ? 'Real-Time Context Engine' : 'Query API'}` : '';
+  $('mode').title = live
+    ? `Lightning Tables via ${s.transport === 'mcp' ? 'Real-Time Context Engine' : 'Query API'}`
+    : browser
+      ? 'The hub simulator runs in your browser: no server and no Confluent credentials'
+      : 'No Confluent credentials configured: the server runs the hub simulator';
   $('clock').textContent = `${local(Date.parse(s.now)).slice(11, 19)} ${HUB.tz.label}`;
   const st = s.status || {};
   const age = st.lastRefresh ? Math.max(0, Math.round((Date.now() - Date.parse(st.lastRefresh)) / 1000)) : null;
   const errs = Object.keys(st.errors || {});
   $('fresh').textContent = live
     ? `${age != null ? `refreshed ${age}s ago` : 'loading…'}${errs.length ? ` · ⚠ ${errs.join(', ')}` : ''}`
-    : 'simulated hub (same tables and columns as live)';
+    : `${browser ? 'in your browser' : 'no Confluent credentials'} · same tables as live`;
   $('simControls').hidden = live;
 }
 
@@ -78,10 +83,10 @@ function renderKpis(s) {
   $('kpis').innerHTML = [
     kpi('Connecting pax at risk', k.paxAtRisk ?? 0, `on ${k.outboundAtRisk ?? 0} outbound flights`, k.paxAtRisk ? 'alert' : ''),
     kpi('Arrivals holding', k.flightsHolding ?? 0, 'from flight_telemetry', k.flightsHolding ? 'alert' : ''),
-    kpi('Agent decisions', k.decisions ?? 0, `${k.holds ?? 0} hold · ${k.departs ?? 0} go${k.needsReview ? ` · <span class="tag hold">${k.needsReview} to review</span>` : ''}`),
+    kpi('Agent decisions', k.decisions ?? 0, `${k.holds ?? 0} hold · ${k.departs ?? 0} go${k.medianDecisionLatencyMs ? ` · p50 ${(k.medianDecisionLatencyMs / 1000).toFixed(1)} s` : ''}${k.needsReview ? ` · <span class="tag hold">${k.needsReview} to review</span>` : ''}`),
     kpi('Pax protected', k.paxProtected ?? 0, `${k.paxToReaccommodate ?? 0} rebooked before landing`, 'good'),
-    kpi('Net cost avoided', money(k.netBenefit ?? 0), 'vs letting connections misconnect', 'good'),
-    kpi('Hotel rooms left', k.hotelRoomsAvailable ?? 0, `${k.roomsToBlock ?? 0} to block for rebooked pax${k.medianDecisionLatencyMs ? ` · decision p50 ${(k.medianDecisionLatencyMs / 1000).toFixed(1)} s` : ''}`),
+    kpi('Net cost avoided', money(k.netBenefit ?? 0), 'vs letting them misconnect', 'good'),
+    kpi('Hotel rooms left', k.hotelRoomsAvailable ?? 0, `${k.roomsToBlock ?? 0} to block for rebooked pax`),
   ].join('');
 }
 
@@ -158,6 +163,20 @@ function useHub(code) {
 function renderRadar(radar) {
   let planes = '';
   const holding = [];
+  // Holding aircraft stack up near the same fix: place each label where it overlaps no other.
+  const placed = [];
+  const labelAt = (x, y, text) => {
+    const w = text.length * 6.2;
+    const h = 10;
+    for (const [dx, dy] of [[7, -6], [7, 13], [-7 - w, -6], [-7 - w, 13], [7, 24], [-7 - w, 24]]) {
+      const box = [x + dx, y + dy - h, w, h];
+      if (!placed.some((p) => box[0] < p[0] + p[2] && p[0] < box[0] + box[2] && box[1] < p[1] + p[3] && p[1] < box[1] + box[3])) {
+        placed.push(box);
+        return [x + dx, y + dy];
+      }
+    }
+    return [x + 7, y - 6];
+  };
   for (const f of radar) {
     const [x, y] = xy(f.bearingFromHub, f.distanceFromHubNm);
     const cls = f.stage === 'HOLDING' ? 'hold' : f.inbound ? 'in' : 'out';
@@ -165,7 +184,8 @@ function renderRadar(radar) {
     if (cls === 'hold') {
       holding.push(f);
       planes += `<circle class="hold-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6"/>`;
-      planes += `<text class="plane-label" x="${(x + 7).toFixed(1)}" y="${(y - 6).toFixed(1)}">${esc(f.flight)}</text>`;
+      const [lx, ly] = labelAt(x, y, String(f.flight));
+      planes += `<text class="plane-label" x="${lx.toFixed(1)}" y="${ly.toFixed(1)}">${esc(f.flight)}</text>`;
     }
     planes += `<circle class="plane ${cls}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${cls === 'hold' ? 4 : 3}"><title>${esc(title)}</title></circle>`;
   }
@@ -180,15 +200,23 @@ function renderRadar(radar) {
 function bankRow(b, policy, maxHold) {
   const need = b.holdNeededMin;
   const cls = need <= 0 ? 'ok' : need <= maxHold ? 'hold' : 'bad';
-  const color = need <= 0 ? 'var(--green)' : need <= maxHold ? 'var(--amber)' : 'var(--red)';
-  const pct = Math.min(100, Math.max(4, (Math.max(0, need) / 60) * 100));
+  // Gauge: the needed hold on a scale of twice the cap, amber up to the cap, red beyond it.
+  const scale = Math.max(60, maxHold * 2);
+  const pct = (m) => Math.min(100, (Math.max(0, m) / scale) * 100);
+  const within = need <= 0 ? 0 : pct(Math.min(need, maxHold));
+  const over = need > maxHold ? Math.min(100 - within, pct(need - maxHold)) : 0;
+  const gauge = `<div class="gauge" title="needs ${Math.max(0, need)} min · hold cap ${maxHold} min">
+      ${need <= 0 ? '<span class="fill ok"></span>' : `<span class="fill hold${over ? ' capped' : ''}" style="width:${within.toFixed(1)}%"></span>`}
+      ${over ? `<span class="fill over" style="left:${within.toFixed(1)}%;width:${over.toFixed(1)}%"></span>` : ''}
+      <i class="cap" style="left:${pct(maxHold).toFixed(1)}%"></i>
+    </div>`;
   const needText = need <= 0 ? 'escort only' : `needs ${need} min hold`;
   const stage = b.inboundStage === 'HOLDING' ? `<span class="tag hold">holding → ${hhmm(b.holdEndsAt)}</span>` : b.inboundStage ? `<span class="tag">${esc(String(b.inboundStage).toLowerCase())}</span>` : '';
   return `<div class="bank">
     <span class="in-id">${esc(flightNo(b.inboundFlightId))} <span class="muted">${esc(b.origin || '')}</span></span>
-    <span><span class="num"><b>${b.pax}</b> pax · conn ${signed(b.connectionMin)} min · </span><span class="tag ${cls}">${needText}</span> ${stage}
-      <div class="bar" title="hold needed vs ${maxHold} min cap"><span style="width:${pct}%;background:${color}"></span></div></span>
-    <span class="muted small">ETA ${hhmm(b.inboundEta)}</span>
+    <span class="bank-info"><span class="num"><b>${b.pax}</b> pax · conn ${signed(b.connectionMin)} min</span><span class="tag ${cls}">${needText}</span>${stage}</span>
+    <span class="eta muted small num">ETA ${hhmm(b.inboundEta)}</span>
+    ${gauge}
   </div>`;
 }
 
@@ -229,7 +257,7 @@ function card(c, policy) {
   return `<article class="card ${kind}">
     <div class="card-head">
       <div class="flight">${esc(flightNo(c.outboundFlightId))}<span class="arrow">${esc(HUB.code)} →</span>${esc(c.destination)} <span class="tag">${esc(String(c.status).toLowerCase())}</span></div>
-      <div class="when">STD ${hhmm(c.std)} · ${when}<br><span class="num">${c.paxAtRisk} connecting pax at risk</span></div>
+      <div class="when"><span class="nowrap">STD ${hhmm(c.std)}</span> · <span class="nowrap">${when}</span><br><span class="num">${c.paxAtRisk} connecting pax at risk</span></div>
     </div>
     <div class="banks">${c.banks.map((x) => bankRow(x, policy, b.maxHoldMinutes)).join('')}</div>
     <div class="decision">${verdict}<div>${metrics}<div class="guard">${guardLine(c)} ${source} ${stale}</div></div></div>
