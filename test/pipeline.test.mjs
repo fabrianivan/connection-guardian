@@ -292,12 +292,52 @@ test('activeStartMs keeps the clock inside a connection bank, so the demo always
   assert.equal(activeStartMs('CGK', mid), mid);
   const late = Date.parse('2026-12-10T15:30:00Z'); // 22:30 WIB, bank over
   assert.equal(activeStartMs('CGK', late), Date.parse('2026-12-10T22:00:00Z') + 3 * H);
-  for (const hub of ['CGK', 'SFO']) {
+  const { HUBS } = await import('../app/shared/hub.mjs');
+  for (const hub of Object.keys(HUBS)) {
     for (let h = 0; h < 24; h += 1) {
       const now = Date.parse('2026-12-10T00:00:00Z') + h * H;
       const sim = new HubSim({ hub, seed: 42, startMs: activeStartMs(hub, now) });
       const t = sim.tables();
       assert.ok(t.passenger_state.some((p) => p.risk === 'HIGH'), `${hub} at ${h}:00 UTC has passengers at risk`);
     }
+  }
+});
+
+test('airport switcher: every hub is complete, and the server runs a simulator per ?hub=', async () => {
+  const { HUBS, AIRPORTS } = await import('../app/shared/hub.mjs');
+  assert.deepEqual(Object.keys(HUBS), ['CGK', 'DPS', 'UPG', 'KNO', 'SFO'], 'switcher order: Indonesian hubs first');
+  for (const h of Object.values(HUBS)) {
+    assert.ok(h.city && h.tz?.label && h.radar?.maxNm && h.weather, `${h.code} profile`);
+    assert.ok(AIRPORTS[h.code], `${h.code} has coordinates`);
+    for (const [code, min] of Object.entries(h.spokes)) {
+      assert.ok(AIRPORTS[code], `${h.code} spoke ${code} has coordinates`);
+      assert.ok(min >= 30 && min <= 400, `${h.code}-${code} block time ${min} min`);
+    }
+    assert.equal(h.hotels.length, 3, `${h.code} hotels`);
+  }
+
+  const { spawn } = await import('node:child_process');
+  const port = 18000 + Math.floor(Math.random() * 2000);
+  const child = spawn(process.execPath, [join(ROOT, 'app', 'server', 'index.mjs')], { env: { ...process.env, MODE: 'sim', HUB: '', PORT: String(port) }, stdio: ['ignore', 'pipe', 'pipe'] });
+  try {
+    await new Promise((resolve, reject) => {
+      child.stdout.on('data', (d) => /localhost/.test(String(d)) && resolve());
+      child.on('exit', (code) => reject(new Error(`server exited ${code}`)));
+    });
+    const state = async (q = '') => (await fetch(`http://127.0.0.1:${port}/api/state${q}`)).json();
+    assert.equal((await state()).hub, 'CGK', 'default hub');
+    assert.equal((await state('?hub=dps')).hub, 'DPS', 'switcher hub, case-insensitive');
+    assert.equal((await state('?hub=XXX')).hub, 'CGK', 'unknown hub falls back to the default');
+    const kno = await state('?hub=KNO');
+    assert.equal(kno.hub, 'KNO');
+    assert.ok(kno.hotels.some((x) => x.name === HUBS.KNO.hotels[0].name), 'KNO hotels');
+    // Actions stay with their hub.
+    const flight = kno.candidates[0].outboundFlightId;
+    const r = await fetch(`http://127.0.0.1:${port}/api/action?hub=KNO`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flight, action: 'APPROVE' }) });
+    assert.equal(r.status, 200);
+    assert.equal((await state('?hub=KNO')).candidates.find((c) => c.outboundFlightId === flight)?.action?.action, 'APPROVE');
+    assert.ok(!(await state()).candidates.some((c) => c.action), 'CGK has no KNO approvals');
+  } finally {
+    child.kill();
   }
 });

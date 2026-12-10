@@ -10,6 +10,7 @@ import { loadConfig, ROOT } from './config.mjs';
 import { LightningQueryApi, RtceMcpClient, basicAuth } from './lightning.mjs';
 import { LiveSource } from './live-source.mjs';
 import { SimSource } from '../shared/sim-source.mjs';
+import { HUBS } from '../shared/hub.mjs';
 
 const cfg = loadConfig();
 const PUBLIC = join(ROOT, 'app', 'public');
@@ -30,13 +31,28 @@ function makeSource() {
   return new SimSource({ speed: cfg.simSpeed, hub: cfg.hub });
 }
 
-const source = makeSource();
-source.start();
+const primary = makeSource();
+primary.start();
+const primaryHub = primary.hub || cfg.hub;
 
 // Controller approvals / overrides. Kept in memory and, when configured, published to Kafka
 // (topic ops_actions) through the Confluent Cloud REST API so downstream systems can act.
-const actions = {};
 const actionLog = [];
+
+// Each hub has its own source and controller actions. Simulation starts a simulator for any hub
+// the dashboard's airport switcher asks for (?hub=DPS) on first use; live mode serves the one hub
+// the Confluent pipeline computes and ignores ?hub=.
+const hubs = new Map([[primaryHub, { source: primary, actions: {} }]]);
+function hubFor(url) {
+  const code = String(url.searchParams.get('hub') || '').toUpperCase();
+  if (cfg.mode === 'live' || !HUBS[code]) return hubs.get(primaryHub);
+  if (!hubs.has(code)) {
+    const source = new SimSource({ speed: cfg.simSpeed, hub: code });
+    source.start();
+    hubs.set(code, { source, actions: {} });
+  }
+  return hubs.get(code);
+}
 
 async function publishAction(record) {
   const k = cfg.kafkaRest;
@@ -82,7 +98,7 @@ async function serveStatic(res, base, rel) {
   }
 }
 
-function stateBody() {
+function stateBody({ source, actions }) {
   const view = source.view(actions);
   return {
     mode: source.mode(),
@@ -99,7 +115,9 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const p = url.pathname;
   try {
-    if (req.method === 'GET' && p === '/api/state') return send(res, 200, stateBody());
+    const hub = p.startsWith('/api/') ? hubFor(url) : null;
+    const { source, actions } = hub || {};
+    if (req.method === 'GET' && p === '/api/state') return send(res, 200, stateBody(hub));
     if (req.method === 'GET' && p === '/api/health') return send(res, 200, { ok: true, mode: source.mode(), status: source.status });
     if (req.method === 'GET' && p === '/api/passenger') {
       const pid = url.searchParams.get('id');
@@ -158,4 +176,4 @@ server.listen(cfg.port, () => {
   console.log(`Connection Guardian on http://localhost:${cfg.port}  [${how}]`);
 });
 
-for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { source.stop(); server.close(); process.exit(0); });
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => { for (const h of hubs.values()) h.source.stop(); server.close(); process.exit(0); });

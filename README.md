@@ -4,7 +4,7 @@ A Confluent **Streaming Agent** decides, for every outbound flight with late con
 
 Here it runs at Jakarta's **Soekarno-Hatta International Airport (CGK)** with 15 domestic spokes across the archipelago: Denpasar, Surabaya, Medan, Makassar, Balikpapan, Yogyakarta, Palembang, Pekanbaru, Batam, Pontianak, Banjarmasin, Manado, Lombok, Padang and Jayapura.
 
-**Live demo: https://connection-guardian.vercel.app** (the hub simulator runs in your browser; add `?hub=SFO` for the San Francisco profile)
+**Live demo: https://connection-guardian.vercel.app** (the hub simulator runs in your browser; pick another airport in the header: CGK Jakarta, DPS Bali, UPG Makassar, KNO Medan or SFO San Francisco)
 
 Built for Streamhouse Builders Day 2026. The dataset in the shared cluster (`flight_status`, `flight_telemetry`, `passenger_itineraries`, `passenger_state`, `hotel_inventory`) is built around an SFO hub, so the Confluent Cloud pipeline runs on SFO data. The same pipeline, cost model and dashboard run at CGK in the simulator and the hosted demo.
 
@@ -60,7 +60,7 @@ Requires Node 20+. No dependencies.
 
 ### Hosted demo (Vercel)
 
-https://connection-guardian.vercel.app is a static build of the dashboard. There is no server and no Confluent credential behind it: the browser runs the same hub simulator the Node server uses in simulation mode, behind the same `/api/*` calls ([`app/public/local-api.js`](app/public/local-api.js)). `?hub=SFO` switches to the San Francisco profile.
+https://connection-guardian.vercel.app is a static build of the dashboard. There is no server and no Confluent credential behind it: the browser runs the same hub simulator the Node server uses in simulation mode, behind the same `/api/*` calls ([`app/public/local-api.js`](app/public/local-api.js)). The airport switcher in the header, or `?hub=DPS` in the URL, restarts the simulator for another hub.
 
 To build it yourself, or to deploy your own copy:
 
@@ -91,13 +91,15 @@ Open http://localhost:8787. The simulator produces the same table rows and colum
 
 Use **Inject ATC hold** to put more arrivals into holding, and the speed selector to run the clock faster. Outside the busy part of the daily bank (about 06:00–21:00 WIB) the simulated clock starts three hours into the next bank, so there is always traffic.
 
-To run the SFO hub of the shared dataset instead:
+**Airport switcher.** The dropdown under the title switches between five hubs: CGK Jakarta, DPS Bali, UPG Makassar, KNO Medan and SFO San Francisco. Each hub has its own spokes, block times, partner hotels and local clock (WIB, WITA or UTC). The server runs one simulator per hub, started the first time the dashboard asks for it (`/api/state?hub=DPS`), so approvals stay with their hub. In live mode the switcher shows the one hub the Confluent pipeline computes and is locked.
+
+To start on another hub, such as the SFO hub of the shared dataset:
 
 ```bash
 HUB=SFO npm run sim
 ```
 
-Hub profiles live in `HUBS` in [`app/shared/hub.mjs`](app/shared/hub.mjs) and coastlines in [`app/shared/maps.mjs`](app/shared/maps.mjs).
+Hub profiles live in `HUBS` in [`app/shared/hub.mjs`](app/shared/hub.mjs) and coastlines in [`app/shared/maps.mjs`](app/shared/maps.mjs). The Indonesian hubs' block times follow the CGK schedule's minutes per nautical mile, and they share the archipelago's coastlines.
 
 ### Live on Confluent Cloud
 
@@ -169,13 +171,14 @@ npm run teardown -- --yes --infra
 npm test
 ```
 
-32 tests:
+33 tests:
 
 - the cost model and guardrail
 - Lightning response parsing for both transports, including the Query API's 202 → poll → presigned-result flow and MCP sessions over SSE
 - splitting of the Flink SQL, and teardown matching deploy
 - the feeder's Avro encoding
-- the simulator at both hubs, including the CGK spokes, WIB messages and radar
+- the simulator at every hub, including the CGK spokes, WIB messages and radar, and traffic at every hour
+- the airport switcher: complete hub profiles, and the server's per-hub simulators and approvals
 - the static build and the browser API behind the hosted demo
 - live mode end to end against a fake Lightning Query API, which also checks that only Lightning-supported SQL is sent (no joins or aggregates)
 

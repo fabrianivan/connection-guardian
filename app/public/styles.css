@@ -42,6 +42,9 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #
 @keyframes blink { 50% { opacity: .25; } }
 .sim-controls { display: flex; gap: 10px; align-items: center; }
 .speed { color: var(--muted); font-size: 12px; display: flex; gap: 6px; align-items: center; }
+.hub-select { font-size: 12px; font-weight: 650; padding: 2px 6px; margin: 1px 2px 1px 0; border-radius: 7px; border-color: #2f4168; cursor: pointer; vertical-align: baseline; }
+.hub-select:hover:not(:disabled) { border-color: var(--cyan); }
+.hub-select:disabled { appearance: none; cursor: default; opacity: 1; padding: 2px 8px; }
 select, input { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; font: inherit; }
 
 .btn { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; font: inherit; font-weight: 600; cursor: pointer; }
@@ -129,6 +132,8 @@ select, input { background: var(--panel-2); color: var(--text); border: 1px soli
 .pill { padding: 3px 10px; border-radius: 999px; font-size: 11.5px; font-weight: 800; letter-spacing: .03em; white-space: nowrap; }
 .pill.hold { background: #3a2a0c; color: var(--amber); border: 1px solid #6b4f1c; }
 .pill.go { background: #0c2f38; color: var(--cyan); border: 1px solid #1d5866; }
+.pill .short, .sum-status { display: none; }
+.queue .more { justify-self: center; margin-top: 4px; }
 .pill.pending { background: #1f1838; color: var(--violet); border: 1px solid #3b2f6b; }
 .card.hold { border-left: 4px solid var(--amber); }
 .card.go { border-left: 4px solid var(--cyan); }
@@ -219,10 +224,33 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .verdict { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; text-align: left; }
   .bank { grid-template-columns: 74px minmax(0, 1fr) auto; }
 }
-/* Phones: the verdict pill drops under the route so a long route never runs into it. */
+/* Phones: two lines per flight. The route and a short verdict ("GO") share the first line;
+   the flight's status moves into the summary line under it. */
 @container (max-width: 420px) {
-  .card-sum { grid-template-columns: 12px minmax(0, 1fr); grid-template-areas: "chev flight" ". pill" ". line"; }
-  .card-sum .pill { justify-self: start; }
+  .card-sum { padding: 9px 12px; gap: 3px 8px; }
+  .card-sum .flight { font-size: 15px; }
+  .card-sum .status-tag { display: none; }
+  .sum-status { display: inline; }
+  .pill .long { display: none; }
+  .pill .short { display: inline; }
+  .card-body { padding: 4px 12px 12px; }
+}
+/* Smallest phones (320 px): ETA under the inbound flight instead of beside the tags, filters and
+   Expand all on separate rows, and a smaller route so it never runs into the verdict. */
+@container (max-width: 330px) {
+  .bank { grid-template-columns: 64px minmax(0, 1fr); align-items: start; gap: 4px 8px; }
+  .bank .in-id { grid-column: 1; grid-row: 1; }
+  .bank .eta { grid-column: 1; grid-row: 2; }
+  .bank .bank-info { grid-column: 2; grid-row: 1 / span 2; }
+  .bank .gauge { grid-column: 2; grid-row: 3; }
+  .verdict { flex-wrap: wrap; }
+  .verdict .big { white-space: nowrap; }
+  .card-sum .flight { font-size: 14px; }
+  .card-sum .flight .nowrap { white-space: normal; }
+  .card-sum .pill { font-size: 10.5px; padding: 2px 7px; }
+  .queue-panel .queue-tools { flex-wrap: wrap; }
+  .queue-panel .segmented { flex-basis: 100%; }
+  .queue-panel .queue-tools #expandAll { margin-left: auto; }
 }
 
 /* Medium: radar and side panels share the left column, the queue runs down the right. */
@@ -240,15 +268,26 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
 
 /* Phone: one column, a header that scrolls away. */
 @media (max-width: 760px) {
-  .top { position: static; flex-direction: column; align-items: stretch; gap: 10px; padding: 12px 14px; }
-  .status { justify-content: flex-start; }
+  /* Header: title and hub switcher, then badge and clock, then the simulator controls. The data
+     source line and the tagline are dropped: the badge says Simulation or Live. */
+  .top { position: static; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px; }
+  .brand h1 { font-size: 18px; }
+  .sub #sub, .status #fresh { display: none; }
+  .status { justify-content: flex-start; gap: 8px; }
   .status .clock { order: 1; margin-left: auto; }
-  .status #fresh { order: 2; flex-basis: 100%; text-align: left; }
   .sim-controls { order: 3; flex-basis: 100%; }
-  .sim-controls .btn { flex: 1; }
-  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px 12px 0; }
-  .kpi { padding: 10px 12px; }
-  .kpi .value { font-size: 22px; }
+  .sim-controls .btn { flex: 1; padding-top: 7px; padding-bottom: 7px; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px 12px 0; }
+  .kpi { padding: 9px 11px; }
+  .kpi .label, .kpi .hint { font-size: 11px; }
+  .kpi .value { font-size: 20px; margin: 0; }
+  .kpi .hint { line-height: 1.3; }
+  #queueNote { display: none; }
+  .queue-tools { flex-wrap: nowrap; }
+  .segmented { flex: 1; min-width: 0; }
+  .seg { flex: 1; padding: 5px 4px; }
+  .queue-tools #expandAll { flex: none; }
+  .gauge-legend { display: grid; grid-template-columns: repeat(2, max-content); gap: 4px 16px; }
   .grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "radar" "queue" "side"; grid-template-rows: none; gap: 12px; padding: 12px; }
   .queue-panel { position: static; max-height: none; }
   .queue-panel .queue { overflow: visible; margin-right: 0; padding-right: 0; }

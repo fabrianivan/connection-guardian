@@ -39,34 +39,36 @@ export const AIRPORTS = Object.freeze({
   LOP: [-8.7573, 116.2767],
   PDG: [-0.7869, 100.2809],
   DJJ: [-2.577, 140.5163],
+  LBJ: [-8.4866, 119.8891],
+  TMC: [-9.4097, 119.244],
+  KOE: [-10.1716, 123.671],
+  AMQ: [-3.7103, 128.0889],
+  TIM: [-4.5283, 136.8873],
+  KDI: [-4.0816, 122.4182],
+  PLW: [-0.9185, 119.9097],
+  GTO: [0.6371, 122.8495],
+  TTE: [0.8314, 127.3814],
+  SOQ: [-0.8941, 131.2872],
+  BTJ: [5.5229, 95.4206],
+  TNJ: [0.9226, 104.5322],
+  DJB: [-1.638, 103.644],
+  BKS: [-3.8637, 102.339],
+  FLZ: [2.2597, 98.9919],
+  GNS: [1.1663, 97.7047],
 });
 
 /**
  * Hub profiles: the airports the simulator flies, their block times (minutes), the partner
  * hotels, the local clock the dashboard shows, and when the day's connection bank starts.
- * Pick one with HUB=<code>: the simulator and the hosted demo default to CGK, live mode to SFO,
- * because the pipeline in flink/ and the agent prompt are written for the SFO dataset.
+ * Pick one with HUB=<code>, or with the dashboard's airport switcher in simulation. The simulator
+ * and the hosted demo default to CGK, live mode to SFO, because the pipeline in flink/ and the agent
+ * prompt are written for the SFO dataset.
  */
 export const HUBS = Object.freeze({
-  SFO: {
-    code: 'SFO',
-    name: 'San Francisco International',
-    tz: { label: 'UTC', offsetMin: 0 },
-    bankStartUtcMin: -5 * 60, // 19:00 UTC the day before
-    spokes: { ORD: 235, SEA: 102, LAX: 64, DEN: 135, PHX: 100, DFW: 192, ATL: 268, JFK: 319, BOS: 332, MSP: 206, LAS: 72, SAN: 76, PDX: 88, SLC: 94, IAH: 211 },
-    hotels: [
-      { name: 'SFO Airport Marriott Waterfront', rooms: 149, rate: 229 },
-      { name: 'Hilton SFO Airport Bayfront', rooms: 109, rate: 249 },
-      { name: 'Grand Hyatt at SFO', rooms: 0, rate: 329 },
-    ],
-    weather: 'Thunderstorms over the Sierra',
-    // Approach radar: log scale out to maxNm; a small k spreads the airspace near the hub.
-    radar: { maxNm: 2600, k: 40, rings: [100, 500, 1000, 2000] },
-    land: [],
-  },
   CGK: {
     code: 'CGK',
     name: 'Soekarno-Hatta International, Jakarta',
+    city: 'Jakarta',
     tz: { label: 'WIB', offsetMin: 7 * 60 },
     bankStartUtcMin: -2 * 60, // 22:00 UTC the day before = 05:00 WIB
     spokes: { DPS: 110, SUB: 85, KNO: 140, UPG: 140, BPN: 120, YIA: 75, PLM: 60, PKU: 100, BTH: 100, PNK: 85, BDJ: 100, MDC: 200, LOP: 115, PDG: 105, DJJ: 315 },
@@ -80,6 +82,73 @@ export const HUBS = Object.freeze({
     // fit: crop the scope to the land and airports instead of the full circle.
     radar: { maxNm: 1250, k: 300, rings: [150, 500, 1000], fit: true },
     land: LAND.CGK,
+  },
+  // More Indonesian hubs for the switcher. Block times follow the CGK schedule's minutes per nm;
+  // the CGK coastlines cover the whole archipelago, so every Indonesian hub reuses them.
+  DPS: {
+    code: 'DPS',
+    name: 'I Gusti Ngurah Rai International, Bali',
+    city: 'Bali',
+    tz: { label: 'WITA', offsetMin: 8 * 60 },
+    bankStartUtcMin: -3 * 60, // 21:00 UTC the day before = 05:00 WITA
+    spokes: { CGK: 105, SUB: 55, YIA: 75, LOP: 45, LBJ: 70, TMC: 65, KOE: 105, UPG: 80, BPN: 95, BDJ: 80, MDC: 150, AMQ: 150, TIM: 215, DJJ: 250, KNO: 205 },
+    hotels: [
+      { name: 'Novotel Bali Ngurah Rai Airport', rooms: 85, rate: 72 },
+      { name: 'ibis Bali Kuta', rooms: 60, rate: 41 },
+      { name: 'Aston Kuta Hotel & Residence', rooms: 0, rate: 58 },
+    ],
+    weather: 'Thunderstorms over the Lombok Strait',
+    radar: { maxNm: 1250, k: 300, rings: [150, 500, 1000], fit: true },
+    land: LAND.CGK,
+  },
+  UPG: {
+    code: 'UPG',
+    name: 'Sultan Hasanuddin International, Makassar',
+    city: 'Makassar',
+    tz: { label: 'WITA', offsetMin: 8 * 60 },
+    bankStartUtcMin: -3 * 60, // 05:00 WITA
+    spokes: { CGK: 140, SUB: 95, DPS: 80, BPN: 70, PLW: 70, KDI: 60, GTO: 90, MDC: 105, TTE: 115, AMQ: 105, SOQ: 135, TIM: 175, DJJ: 210, KOE: 90, LBJ: 60 },
+    hotels: [
+      { name: 'Swiss-Belhotel Makassar', rooms: 95, rate: 52 },
+      { name: 'Aston Makassar Hotel', rooms: 70, rate: 47 },
+      { name: 'Four Points by Sheraton Makassar', rooms: 0, rate: 61 },
+    ],
+    weather: 'Squall line over the Makassar Strait',
+    radar: { maxNm: 1250, k: 300, rings: [150, 500, 1000], fit: true },
+    land: LAND.CGK,
+  },
+  KNO: {
+    code: 'KNO',
+    name: 'Kualanamu International, Medan',
+    city: 'Medan',
+    tz: { label: 'WIB', offsetMin: 7 * 60 },
+    bankStartUtcMin: -2 * 60, // 05:00 WIB
+    spokes: { CGK: 135, BTJ: 65, PDG: 70, PKU: 65, BTH: 80, TNJ: 85, DJB: 95, PLM: 105, BKS: 100, FLZ: 45, GNS: 55, SUB: 180, YIA: 165, DPS: 205, PNK: 125 },
+    hotels: [
+      { name: 'Aryaduta Medan', rooms: 110, rate: 45 },
+      { name: 'JW Marriott Hotel Medan', rooms: 80, rate: 78 },
+      { name: 'Hotel Santika Premiere Dyandra Medan', rooms: 0, rate: 52 },
+    ],
+    weather: 'Thunderstorms over North Sumatra',
+    radar: { maxNm: 1250, k: 300, rings: [150, 500, 1000], fit: true },
+    land: LAND.CGK,
+  },
+  SFO: {
+    code: 'SFO',
+    name: 'San Francisco International',
+    city: 'San Francisco',
+    tz: { label: 'UTC', offsetMin: 0 },
+    bankStartUtcMin: -5 * 60, // 19:00 UTC the day before
+    spokes: { ORD: 235, SEA: 102, LAX: 64, DEN: 135, PHX: 100, DFW: 192, ATL: 268, JFK: 319, BOS: 332, MSP: 206, LAS: 72, SAN: 76, PDX: 88, SLC: 94, IAH: 211 },
+    hotels: [
+      { name: 'SFO Airport Marriott Waterfront', rooms: 149, rate: 229 },
+      { name: 'Hilton SFO Airport Bayfront', rooms: 109, rate: 249 },
+      { name: 'Grand Hyatt at SFO', rooms: 0, rate: 329 },
+    ],
+    weather: 'Thunderstorms over the Sierra',
+    // Approach radar: log scale out to maxNm; a small k spreads the airspace near the hub.
+    radar: { maxNm: 2600, k: 40, rings: [100, 500, 1000, 2000] },
+    land: [],
   },
 });
 

@@ -1,19 +1,27 @@
 import { AIRPORTS, HUBS, bearingDeg, distanceNm, hubProfile } from '/shared/hub.mjs';
 
 // The static build (Vercel) has no server: it marks index.html with the hub to show and runs the
-// simulator in the browser behind the same /api/* calls. `?hub=SFO` picks another hub there.
+// simulator in the browser behind the same /api/* calls. With a server, every call names the hub
+// (?hub=DPS) and the server runs a simulator per hub. The airport switcher, or `?hub=` in the page
+// URL, picks the hub; live mode always shows the one hub the Confluent pipeline computes.
 const STATIC_HUB = document.querySelector('meta[name="cg-static-hub"]')?.content;
-const wantedHub = String(new URLSearchParams(location.search).get('hub') || STATIC_HUB || '').toUpperCase();
-const api = STATIC_HUB
-  ? (await import('/local-api.js')).createLocalApi(HUBS[wantedHub] ? wantedHub : STATIC_HUB)
-  : (input, init) => fetch(input, init);
+const askedHub = String(new URLSearchParams(location.search).get('hub') || '').toUpperCase();
+// null on a server page without ?hub= until the server reports the hub it runs by default.
+let pickedHub = HUBS[askedHub] ? askedHub : STATIC_HUB || null;
+const createLocalApi = STATIC_HUB ? (await import('/local-api.js')).createLocalApi : null;
+const serverApi = (input, init) => {
+  const url = new URL(input, location.origin);
+  if (pickedHub) url.searchParams.set('hub', pickedHub);
+  return fetch(url, init);
+};
+let api = createLocalApi ? createLocalApi(pickedHub) : serverApi;
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const flightNo = (id) => String(id || '').split('-')[0];
 // The hub the server runs (CGK, SFO, ...): radar spokes, labels and the local clock follow it.
-let HUB = hubProfile(wantedHub || 'CGK');
+let HUB = hubProfile(pickedHub || 'CGK');
 let hubShown = false;
 const local = (ms) => new Date(ms + HUB.tz.offsetMin * 60000).toISOString();
 const hhmm = (v) => {
@@ -27,13 +35,18 @@ const signed = (n) => (n > 0 ? `+${n}` : `${n}`);
 
 let state = null;
 let inflight = false;
+// Bumped on every hub switch: answers that were in flight for the previous hub are dropped.
+let generation = 0;
 
 async function refresh() {
   if (inflight) return;
   inflight = true;
+  const gen = generation;
   try {
     const res = await api('/api/state');
-    state = await res.json();
+    const s = await res.json();
+    if (gen !== generation) return;
+    state = s;
     render(state);
   } catch (e) {
     $('mode').textContent = 'server unreachable';
@@ -72,6 +85,9 @@ function renderHeader(s) {
     ? `${age != null ? `refreshed ${age}s ago` : 'loading…'}${errs.length ? ` · ⚠ ${errs.join(', ')}` : ''}`
     : `${browser ? 'in your browser' : 'no Confluent credentials'} · same tables as live`;
   $('simControls').hidden = live;
+  // Live mode reads one hub's tables: the switcher shows it but cannot change it.
+  $('hubSelect').disabled = live;
+  $('hubSelect').title = live ? 'Live mode shows the hub the Confluent pipeline computes' : 'Switch airport hub';
 }
 
 function kpi(label, value, hint = '', cls = '') {
@@ -156,8 +172,44 @@ function useHub(code) {
   RADAR_BASE = radarBase();
   applyRadarView();
   document.title = `Connection Guardian · ${HUB.code} Hold-or-Go`;
-  $('sub').textContent = `${HUB.code} hub · Hold-or-Go Streaming Agent on Confluent Intelligence`;
+  $('hubSelect').value = HUB.code;
   $('radar').setAttribute('aria-label', `Flights around ${HUB.code}`);
+}
+
+// --- airport switcher ------------------------------------------------------------------
+$('hubSelect').innerHTML = Object.values(HUBS)
+  .map((h) => `<option value="${esc(h.code)}">${esc(h.code)} · ${esc(h.city)}</option>`)
+  .join('');
+$('hubSelect').value = HUB.code;
+$('hubSelect').addEventListener('change', (e) => switchHub(e.target.value));
+
+async function switchHub(code) {
+  if (!HUBS[code] || code === HUB.code) return;
+  generation++;
+  pickedHub = code;
+  const url = new URL(location.href);
+  url.searchParams.set('hub', code);
+  history.replaceState(null, '', url);
+  if (createLocalApi) {
+    api.stop?.();
+    api = createLocalApi(code);
+  }
+  // The new hub starts from a clean view: its own flights, the most urgent card open, no lookup.
+  state = null;
+  queueView.open.clear();
+  queueView.seeded = false;
+  queueView.filter = 'all';
+  $('paxId').value = '';
+  $('paxResult').innerHTML = '';
+  $('paxSamples').innerHTML = '';
+  useHub(code);
+  renderRadar([]); // drop the previous hub's aircraft right away
+  inflight = false;
+  // Keep the controller's chosen speed on the new hub.
+  const speed = Number($('speed').value);
+  if (speed > 1) await api('/api/sim/speed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ speed }) });
+  await refresh();
+  loadSamples();
 }
 
 function renderRadar(radar) {
@@ -232,7 +284,11 @@ function guardLine(c) {
 const kindOf = (c) => (!c.decision ? 'pending' : String(c.decision.decision).toUpperCase() === 'HOLD' ? 'hold' : 'go');
 
 // Decision queue view: which filter is on and which cards are open. Kept across the 2 s re-renders.
-const queueView = { filter: 'all', open: new Set(), seeded: false };
+const queueView = { filter: 'all', open: new Set(), seeded: false, showAll: false };
+// Phones list the most urgent flights first and the rest on request, so hotels, lookup and
+// activity are not 25 cards away.
+const PHONE = matchMedia('(max-width: 760px)');
+const PHONE_CARDS = 6;
 const FILTERS = [
   ['all', 'All', () => true],
   ['hold', 'Hold', (c) => kindOf(c) === 'hold'],
@@ -250,7 +306,7 @@ function card(c, policy) {
     ? '<span class="pill pending">DECIDING…</span>'
     : kind === 'hold'
       ? `<span class="pill hold">HOLD ${d.holdMinutes} MIN</span>`
-      : '<span class="pill go">DEPART ON TIME</span>';
+      : '<span class="pill go"><span class="long">DEPART ON TIME</span><span class="short">GO</span></span>';
   const g = c.guardrail?.verdict;
   const flag =
     g === 'APPLIED' ? '<span class="tag ok">✓ approved</span>'
@@ -281,9 +337,9 @@ function card(c, policy) {
   return `<details class="card ${kind}" data-card="${esc(id)}"${queueView.open.has(id) ? ' open' : ''}>
     <summary class="card-sum">
       <span class="chev" aria-hidden="true"></span>
-      <span class="flight"><span class="nowrap">${esc(flightNo(id))} <span class="arrow">${esc(HUB.code)} →</span> ${esc(c.destination)}</span> <span class="tag">${esc(String(c.status).toLowerCase())}</span>${flag}</span>
+      <span class="flight"><span class="nowrap">${esc(flightNo(id))} <span class="arrow">${esc(HUB.code)} →</span> ${esc(c.destination)}</span> <span class="tag status-tag">${esc(String(c.status).toLowerCase())}</span>${flag}</span>
       ${pill}
-      <span class="sum-line"><span class="nowrap">STD ${hhmm(c.std)}</span> · <span class="nowrap">${when}</span> · <span class="nowrap"><b>${c.paxAtRisk}</b> pax at risk</span> · <span class="nowrap">${c.banks.length} inbound</span>${d ? ` · <span class="nowrap">net <b>${money(d.netBenefit)}</b></span>` : ''}</span>
+      <span class="sum-line"><span class="sum-status">${esc(String(c.status).toLowerCase())} · </span><span class="nowrap">STD ${hhmm(c.std)}</span> · <span class="nowrap">${when}</span> · <span class="nowrap"><b>${c.paxAtRisk}</b> pax at risk</span> · <span class="nowrap">${c.banks.length} inbound</span>${d ? ` · <span class="nowrap">net <b>${money(d.netBenefit)}</b></span>` : ''}</span>
     </summary>
     <div class="card-body">
       <div class="banks">${c.banks.map((x) => bankRow(x, policy, b.maxHoldMinutes)).join('')}</div>
@@ -318,10 +374,15 @@ function renderQueue(s) {
   const allOpen = shown.length > 0 && shown.every((c) => queueView.open.has(c.outboundFlightId));
   $('expandAll').textContent = allOpen ? 'Collapse all' : 'Expand all';
   $('expandAll').disabled = !shown.length;
+  const listed = PHONE.matches && !queueView.showAll ? shown.slice(0, PHONE_CARDS) : shown;
+  const more = shown.length - listed.length;
   $('queue').innerHTML = shown.length
-    ? shown.map((c) => card(c, s.policy)).join('')
+    ? listed.map((c) => card(c, s.policy)).join('') +
+      (more > 0 ? `<button type="button" class="btn ghost more" data-more="1">Show ${more} more flight${more > 1 ? 's' : ''}</button>` : '')
     : `<div class="empty">${cands.length ? 'No flights in this view.' : 'No connections at risk right now. The agent is watching every inbound ETA.'}</div>`;
 }
+
+PHONE.addEventListener('change', () => state && renderQueue(state));
 
 // <details> toggles do not bubble: listen in the capture phase.
 document.addEventListener(
@@ -361,6 +422,11 @@ document.addEventListener('click', async (e) => {
     queueView.filter = t.dataset.filter;
     if (state) renderQueue(state);
     $('queue').scrollTop = 0;
+    return;
+  }
+  if (t.dataset.more) {
+    queueView.showAll = true;
+    if (state) renderQueue(state);
     return;
   }
   if (t.id === 'expandAll') {
@@ -449,7 +515,9 @@ $('paxForm').addEventListener('submit', async (e) => {
 });
 
 async function loadSamples() {
+  const gen = generation;
   const r = await (await api('/api/passenger')).json();
+  if (gen !== generation) return;
   $('paxSamples').innerHTML = (r.samples || []).map((id) => `<button class="chip" type="button" data-pax="${esc(id)}">${esc(id)}</button>`).join('');
 }
 $('paxSamples').addEventListener('click', (e) => {
