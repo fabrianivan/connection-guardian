@@ -1,11 +1,12 @@
-// Simulation data source: same interface as LiveSource, backed by the in-process HubSim.
+// Simulation data source: same interface as LiveSource, backed by HubSim. Runs in Node (app/server)
+// and in the browser (the static build that Vercel serves).
 
-import { HubSim } from '../shared/sim.mjs';
-import { buildHubView } from '../shared/hub.mjs';
+import { HubSim, activeStartMs } from './sim.mjs';
+import { buildHubView } from './hub.mjs';
 
 export class SimSource {
-  constructor({ speed = 1, seed = 42, hub = 'SFO' } = {}) {
-    this.sim = new HubSim({ speed, seed, hub });
+  constructor({ speed = 1, seed = 42, hub = 'SFO', startMs = activeStartMs(hub) } = {}) {
+    this.sim = new HubSim({ startMs, speed, seed, hub });
     this.hub = this.sim.hub;
     this.status = { ok: true, lastRefresh: null, errors: {}, pipeline: { connection_banks: true, hold_decisions: true, agent_events: true }, latencyMs: 0, queries: 0 };
     this.timer = null;

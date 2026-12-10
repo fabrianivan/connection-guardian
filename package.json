@@ -10,6 +10,7 @@
   "scripts": {
     "start": "node app/server/index.mjs",
     "sim": "MODE=sim node app/server/index.mjs",
+    "build:static": "node scripts/build-static.mjs",
     "test": "node --test test/",
     "deploy": "node scripts/deploy.mjs",
     "deploy:dry": "node scripts/deploy.mjs --dry-run",

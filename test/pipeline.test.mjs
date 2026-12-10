@@ -220,3 +220,84 @@ test('CGK hub: Indonesian spokes, WIB passenger times, radar and decisions aroun
   if (msg) assert.match(msg, / at \d\d:\d\d WIB/, 'passengers get local (WIB) times');
   assert.ok(LAND.CGK.length >= 10 && LAND.CGK.every((ring) => ring.length >= 4), 'coastlines for the radar');
 });
+
+test('hub defaults: the simulator runs CGK, live mode stays on the SFO pipeline, HUB wins', async () => {
+  const { loadConfig } = await import('../app/server/config.mjs');
+  const creds = { CONFLUENT_GLOBAL_API_KEY: 'k', CONFLUENT_GLOBAL_API_SECRET: 's', CONFLUENT_ENV_ID: 'env-1', CONFLUENT_CLUSTER_ID: 'lkc-1' };
+  assert.equal(loadConfig({}).hub, 'CGK');
+  assert.equal(loadConfig({ MODE: 'sim', ...creds }).hub, 'CGK');
+  assert.equal(loadConfig(creds).hub, 'SFO');
+  assert.equal(loadConfig({ HUB: 'sfo' }).hub, 'SFO');
+  assert.equal(loadConfig({ HUB: 'CGK', ...creds }).hub, 'CGK');
+});
+
+test('static build (Vercel): dashboard and shared modules, marked to run the simulator in the browser', async () => {
+  const { spawnSync } = await import('node:child_process');
+  const { mkdtempSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const out = mkdtempSync(join(tmpdir(), 'cg-static-'));
+  const r = spawnSync(process.execPath, [join(ROOT, 'scripts', 'build-static.mjs')], { env: { ...process.env, OUT_DIR: out, HUB: '' }, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const html = readFileSync(join(out, 'index.html'), 'utf8');
+  assert.match(html, /<meta name="cg-static-hub" content="CGK" \/>/);
+  assert.match(html, /<title>Connection Guardian · CGK Hold-or-Go<\/title>/);
+  for (const f of ['app.js', 'local-api.js', 'styles.css', 'shared/sim-source.mjs', 'shared/sim.mjs', 'shared/hub.mjs', 'shared/policy.mjs', 'shared/maps.mjs']) {
+    assert.ok(existsSync(join(out, f)), `${f} in the build`);
+  }
+  // Everything the browser loads resolves inside the build: absolute imports point at shipped files.
+  for (const f of ['app.js', 'local-api.js']) {
+    for (const [, spec] of readFileSync(join(out, f), 'utf8').matchAll(/(?:from|import\()\s*'(\/[^']+)'/g)) {
+      assert.ok(existsSync(join(out, spec)), `${f} imports ${spec}`);
+    }
+  }
+  const bad = spawnSync(process.execPath, [join(ROOT, 'scripts', 'build-static.mjs')], { env: { ...process.env, OUT_DIR: out, HUB: 'XXX' }, encoding: 'utf8' });
+  assert.notEqual(bad.status, 0);
+});
+
+test('the browser API answers like the server in simulation mode', async () => {
+  // local-api.js imports /shared/sim-source.mjs by URL; load the same SimSource from disk and drive
+  // the module through a data: URL with that import rewritten.
+  const { pathToFileURL } = await import('node:url');
+  const src = readFileSync(join(ROOT, 'app', 'public', 'local-api.js'), 'utf8').replace(
+    "'/shared/sim-source.mjs'",
+    `'${pathToFileURL(join(ROOT, 'app', 'shared', 'sim-source.mjs')).href}'`,
+  );
+  const { createLocalApi } = await import(`data:text/javascript,${encodeURIComponent(src)}`);
+  globalThis.location ??= { origin: 'http://static.test' };
+  const api = createLocalApi('CGK');
+  try {
+    const s = await (await api('/api/state')).json();
+    assert.equal(s.mode, 'sim');
+    assert.equal(s.hub, 'CGK');
+    assert.equal(s.transport, 'browser');
+    assert.ok(Array.isArray(s.candidates) && Array.isArray(s.radar) && s.kpis);
+    const held = await (await api('/api/sim/disrupt', { method: 'POST' })).json();
+    assert.ok(Array.isArray(held.held));
+    const samples = (await (await api('/api/passenger')).json()).samples;
+    assert.ok(samples.length > 0);
+    const p = await (await api(`/api/passenger?id=${encodeURIComponent(samples[0])}`)).json();
+    assert.equal(p.passenger?.key, samples[0]);
+    assert.equal((await api('/api/action', { method: 'POST', body: '{}' })).status, 400);
+    assert.equal((await api('/api/nope')).status, 404);
+  } finally {
+    api.stop();
+  }
+});
+
+test('activeStartMs keeps the clock inside a connection bank, so the demo always has traffic', async () => {
+  const { activeStartMs } = await import('../app/shared/sim.mjs');
+  const H = 3_600_000;
+  // CGK bank: 22:00 UTC (05:00 WIB) for 16 h. Mid-bank keeps real time; after the bank jumps ahead.
+  const mid = Date.parse('2026-12-10T05:00:00Z');
+  assert.equal(activeStartMs('CGK', mid), mid);
+  const late = Date.parse('2026-12-10T15:30:00Z'); // 22:30 WIB, bank over
+  assert.equal(activeStartMs('CGK', late), Date.parse('2026-12-10T22:00:00Z') + 3 * H);
+  for (const hub of ['CGK', 'SFO']) {
+    for (let h = 0; h < 24; h += 1) {
+      const now = Date.parse('2026-12-10T00:00:00Z') + h * H;
+      const sim = new HubSim({ hub, seed: 42, startMs: activeStartMs(hub, now) });
+      const t = sim.tables();
+      assert.ok(t.passenger_state.some((p) => p.risk === 'HIGH'), `${hub} at ${h}:00 UTC has passengers at risk`);
+    }
+  }
+});

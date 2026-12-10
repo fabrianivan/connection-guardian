@@ -41,7 +41,7 @@ export function loadConfig(env = { ...loadDotEnv(), ...process.env }) {
         : ''),
     refreshMs: Number(env.REFRESH_MS || 3000),
     simSpeed: Number(env.SIM_SPEED || 1),
-    hub: String(env.HUB || 'SFO').toUpperCase(),
+    hub: String(env.HUB || '').toUpperCase(),
     kafkaRest: {
       endpoint: (env.KAFKA_REST_ENDPOINT || '').replace(/\/+$/, ''),
       apiKey: env.KAFKA_API_KEY || '',
@@ -54,5 +54,8 @@ export function loadConfig(env = { ...loadDotEnv(), ...process.env }) {
     hasKey && (cfg.transport === 'mcp' ? Boolean(cfg.mcpEndpoint) : Boolean(cfg.environmentId && cfg.clusterId));
   cfg.mode = cfg.requestedMode === 'sim' ? 'sim' : cfg.requestedMode === 'live' ? 'live' : liveReady ? 'live' : 'sim';
   cfg.liveReady = liveReady;
+  // The simulator defaults to Soekarno-Hatta. Live mode defaults to SFO: the Flink pipeline and the
+  // agent prompt are written for the SFO hub in the shared cluster's flight data.
+  cfg.hub ||= cfg.mode === 'live' ? 'SFO' : 'CGK';
   return cfg;
 }

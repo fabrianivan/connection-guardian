@@ -1,11 +1,20 @@
-import { AIRPORTS, bearingDeg, distanceNm, hubProfile } from '/shared/hub.mjs';
+import { AIRPORTS, HUBS, bearingDeg, distanceNm, hubProfile } from '/shared/hub.mjs';
+
+// The static build (Vercel) has no server: it marks index.html with the hub to show and runs the
+// simulator in the browser behind the same /api/* calls. `?hub=SFO` picks another hub there.
+const STATIC_HUB = document.querySelector('meta[name="cg-static-hub"]')?.content;
+const wantedHub = String(new URLSearchParams(location.search).get('hub') || STATIC_HUB || '').toUpperCase();
+const api = STATIC_HUB
+  ? (await import('/local-api.js')).createLocalApi(HUBS[wantedHub] ? wantedHub : STATIC_HUB)
+  : (input, init) => fetch(input, init);
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const flightNo = (id) => String(id || '').split('-')[0];
-// The hub the server runs (SFO, CGK, ...): radar spokes, labels and the local clock follow it.
-let HUB = hubProfile('SFO');
+// The hub the server runs (CGK, SFO, ...): radar spokes, labels and the local clock follow it.
+let HUB = hubProfile(wantedHub || 'CGK');
+let hubShown = false;
 const local = (ms) => new Date(ms + HUB.tz.offsetMin * 60000).toISOString();
 const hhmm = (v) => {
   if (!v) return '–';
@@ -23,7 +32,7 @@ async function refresh() {
   if (inflight) return;
   inflight = true;
   try {
-    const res = await fetch('/api/state');
+    const res = await api('/api/state');
     state = await res.json();
     render(state);
   } catch (e) {
@@ -47,7 +56,7 @@ function render(s) {
 function renderHeader(s) {
   const live = s.mode === 'live';
   $('mode').className = `badge ${live ? 'live' : 'sim'}`;
-  $('mode').textContent = live ? 'Live' : 'SIMULATION · no Confluent credentials';
+  $('mode').textContent = live ? 'Live' : s.transport === 'browser' ? 'SIMULATION · runs in your browser' : 'SIMULATION · no Confluent credentials';
   // The data source stays one hover away.
   $('mode').title = live ? `Lightning Tables via ${s.transport === 'mcp' ? 'Real-Time Context Engine' : 'Query API'}` : '';
   $('clock').textContent = `${local(Date.parse(s.now)).slice(11, 19)} ${HUB.tz.label}`;
@@ -136,7 +145,8 @@ const applyRadarView = () => {
 
 /** Switch radar, titles and clock to the hub the server reports. */
 function useHub(code) {
-  if (!code || code === HUB.code) return;
+  if (!code || (hubShown && code === HUB.code)) return;
+  hubShown = true;
   HUB = hubProfile(code);
   RADAR_BASE = radarBase();
   applyRadarView();
@@ -277,25 +287,25 @@ document.addEventListener('click', async (e) => {
     if (note === null) return;
   }
   t.disabled = true;
-  await fetch('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flight, action: approve ? 'APPROVE' : 'OVERRIDE', note }) });
+  await api('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flight, action: approve ? 'APPROVE' : 'OVERRIDE', note }) });
   refresh();
 });
 
 $('disrupt').addEventListener('click', async () => {
   $('disrupt').disabled = true;
-  await fetch('/api/sim/disrupt', { method: 'POST' });
+  await api('/api/sim/disrupt', { method: 'POST' });
   setTimeout(() => ($('disrupt').disabled = false), 3000);
   refresh();
 });
 $('speed').addEventListener('change', (e) =>
-  fetch('/api/sim/speed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ speed: Number(e.target.value) }) }),
+  api('/api/sim/speed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ speed: Number(e.target.value) }) }),
 );
 
 async function openTrace(requestId) {
   $('traceId').textContent = requestId;
   $('traceSteps').innerHTML = '<li class="muted">Loading…</li>';
   $('traceDialog').showModal();
-  const res = await fetch(`/api/trace?request_id=${encodeURIComponent(requestId)}`);
+  const res = await api(`/api/trace?request_id=${encodeURIComponent(requestId)}`);
   const { events = [] } = await res.json();
   $('traceSteps').innerHTML = events.length
     ? events
@@ -329,7 +339,7 @@ $('paxForm').addEventListener('submit', async (e) => {
   if (!id) return;
   const t0 = performance.now();
   $('paxResult').innerHTML = '<div class="muted">Looking up…</div>';
-  const r = await (await fetch(`/api/passenger?id=${encodeURIComponent(id)}`)).json();
+  const r = await (await api(`/api/passenger?id=${encodeURIComponent(id)}`)).json();
   const ms = Math.round(performance.now() - t0);
   const p = r.passenger;
   if (!p) {
@@ -345,7 +355,7 @@ $('paxForm').addEventListener('submit', async (e) => {
 });
 
 async function loadSamples() {
-  const r = await (await fetch('/api/passenger')).json();
+  const r = await (await api('/api/passenger')).json();
   $('paxSamples').innerHTML = (r.samples || []).map((id) => `<button class="chip" type="button" data-pax="${esc(id)}">${esc(id)}</button>`).join('');
 }
 $('paxSamples').addEventListener('click', (e) => {

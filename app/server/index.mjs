@@ -9,7 +9,7 @@ import { join, extname, normalize } from 'node:path';
 import { loadConfig, ROOT } from './config.mjs';
 import { LightningQueryApi, RtceMcpClient, basicAuth } from './lightning.mjs';
 import { LiveSource } from './live-source.mjs';
-import { SimSource } from './sim-source.mjs';
+import { SimSource } from '../shared/sim-source.mjs';
 
 const cfg = loadConfig();
 const PUBLIC = join(ROOT, 'app', 'public');

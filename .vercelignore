@@ -1,0 +1,14 @@
+# Only what the static build needs goes to Vercel. Never upload credentials.
+.env
+.env.*
+!.env.example
+.claude/
+.git/
+node_modules/
+dist/
+submission/
+connectors/
+flink/
+test/
+*.log
+.DS_Store

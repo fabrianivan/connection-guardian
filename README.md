@@ -1,12 +1,18 @@
-# Connection Guardian: Hold-or-Go at the SFO hub
+# Connection Guardian: Hold-or-Go at Soekarno-Hatta (CGK)
 
 A Confluent **Streaming Agent** decides, for every outbound flight with late connecting passengers, whether to **hold the departure** or **let it go on time and rebook those passengers before they land**. It reads the live state of the hub through **Lightning Tables** (Real-Time Context Engine) and writes its decisions back to Lightning Tables, where an ops dashboard, passenger messaging and other agents read them with millisecond lookups.
 
-Built for Streamhouse Builders Day 2026 on the dataset in the shared cluster (`flight_status`, `flight_telemetry`, `passenger_itineraries`, `passenger_state`, `hotel_inventory`).
+Here it runs at Jakarta's **Soekarno-Hatta International Airport (CGK)** with 15 domestic spokes across the archipelago: Denpasar, Surabaya, Medan, Makassar, Balikpapan, Yogyakarta, Palembang, Pekanbaru, Batam, Pontianak, Banjarmasin, Manado, Lombok, Padang and Jayapura.
+
+**Live demo: https://connection-guardian.vercel.app** (the hub simulator runs in your browser; add `?hub=SFO` for the San Francisco profile)
+
+Built for Streamhouse Builders Day 2026. The dataset in the shared cluster (`flight_status`, `flight_telemetry`, `passenger_itineraries`, `passenger_state`, `hotel_inventory`) is built around an SFO hub, so the Confluent Cloud pipeline runs on SFO data. The same pipeline, cost model and dashboard run at CGK in the simulator and the hosted demo.
 
 ## Why it matters
 
-At a hub, the hold-or-go call for an outbound flight is made under time pressure, often by gut feel, with partial data: is the inbound circling, how many people are on it, when is the next flight, are partner hotels filling up? Holding too long costs every passenger already on board and the network downstream. Not holding strands people, sometimes overnight. This app makes that call continuously, with the cost model shown, minutes before departure, and gives the controller one click to approve.
+At a hub, the hold-or-go call for an outbound flight is made under time pressure, often by gut feel, with partial data: is the inbound circling, how many people are on it, when is the next flight, are partner hotels filling up? Holding too long costs every passenger already on board and the network downstream. Not holding strands people, sometimes overnight.
+
+At CGK the stakes are uneven. A missed connection to Surabaya means a short wait, but a missed connection to Jayapura or Manado can mean the next departure is hours away, or tomorrow, and a night at a hotel near the airport. Thunderstorms over the Java Sea can put arrivals into holding just as a bank of connections is due. Connection Guardian makes that call continuously, with the cost model shown, minutes before departure, and gives the controller one click to approve.
 
 The cost model the agent applies (also coded in [`app/shared/policy.mjs`](app/shared/policy.mjs) as a deterministic guardrail):
 
@@ -52,23 +58,50 @@ flowchart LR
 
 Requires Node 20+. No dependencies.
 
+### Hosted demo (Vercel)
+
+https://connection-guardian.vercel.app is a static build of the dashboard. There is no server and no Confluent credential behind it: the browser runs the same hub simulator the Node server uses in simulation mode, behind the same `/api/*` calls ([`app/public/local-api.js`](app/public/local-api.js)). `?hub=SFO` switches to the San Francisco profile.
+
+To build it yourself, or to deploy your own copy:
+
+```bash
+npm run build:static
+```
+
+```bash
+npx vercel deploy --prod
+```
+
+`build:static` writes `dist/` for the hub in `HUB` (default `CGK`). [`vercel.json`](vercel.json) runs the same build on Vercel, and [`.vercelignore`](.vercelignore) keeps `.env` and everything the build doesn't need out of the upload.
+
 ### Simulation (no credentials)
 
 ```bash
 npm run sim
 ```
 
-Open http://localhost:8787. The simulator produces the same table rows and columns as the live pipeline: an SFO bank structure (RA1xx inbound, RA6xx outbound, 15 spokes, real block times), thunderstorm holding, hotels filling up, and a simulated agent that takes 1.5–4 s per decision. Use **Inject ATC hold** to put more arrivals into holding, and the speed selector to run the clock faster.
+Open http://localhost:8787. The simulator produces the same table rows and columns as the live pipeline, here for CGK:
 
-To run the same hub operations at **Soekarno-Hatta (CGK)** with Indonesian domestic spokes (DPS, SUB, KNO, UPG, BPN, YIA, PLM, PKU, BTH, PNK, BDJ, MDC, LOP, PDG, DJJ), choose the hub with `HUB`:
+- **Bank structure:** RA1xx inbound and RA6xx outbound across the 15 domestic spokes, with typical block times (60 min to Palembang, 315 min to Jayapura).
+- **Weather:** thunderstorms over the Java Sea put arrivals into holding.
+- **Hotels:** partner hotels near the airport fill up: FM7 Resort Hotel Jakarta, Swiss-Belinn Airport Jakarta, and Orchardz Hotel Bandara, which starts sold out.
+- **Agent:** a simulated agent takes 1.5–4 s per decision.
+- **Local time:** clocks and passenger messages show WIB.
+- **Radar:** draws the Indonesian coastlines on a scale fitted to the archipelago.
+
+Use **Inject ATC hold** to put more arrivals into holding, and the speed selector to run the clock faster. Outside the busy part of the daily bank (about 06:00–21:00 WIB) the simulated clock starts three hours into the next bank, so there is always traffic.
+
+To run the SFO hub of the shared dataset instead:
 
 ```bash
-HUB=CGK npm run sim
+HUB=SFO npm run sim
 ```
 
-The radar then draws the Indonesian coastlines and uses a scale fitted to the archipelago. Clocks and passenger messages show WIB, and the partner hotels are the ones near CGK. Hub profiles live in `HUBS` in [`app/shared/hub.mjs`](app/shared/hub.mjs) and coastlines in [`app/shared/maps.mjs`](app/shared/maps.mjs). The deployed Flink pipeline and agent prompt are written for SFO, so `HUB=CGK` is for the simulator.
+Hub profiles live in `HUBS` in [`app/shared/hub.mjs`](app/shared/hub.mjs) and coastlines in [`app/shared/maps.mjs`](app/shared/maps.mjs).
 
 ### Live on Confluent Cloud
+
+The Flink pipeline and the agent prompt are written for the SFO hub in the shared cluster's data, so live mode defaults to `HUB=SFO`.
 
 1. Log in and pick the environment and cluster that hold the airline topics:
 
@@ -118,7 +151,7 @@ This creates the Datagen connector, the source tables ([`flink/seed/01_sources.s
 npm run feed -- --minutes 60
 ```
 
-This streams the hub simulator into `flight_status`, `flight_telemetry`, `passenger_itineraries` and `passenger_state` through Flink `INSERT … VALUES`, sending only changed rows each minute.
+This streams the hub simulator into `flight_status`, `flight_telemetry`, `passenger_itineraries` and `passenger_state` through the Kafka REST API, as Avro in the Schema Registry wire format. It sends only changed rows, every 10 s.
 
 ```bash
 npm run deploy
@@ -136,33 +169,45 @@ npm run teardown -- --yes --infra
 npm test
 ```
 
-24 tests: the cost model and guardrail, Lightning response parsing for both transports (including the Query API's 202 → poll → presigned-result flow and MCP sessions over SSE), splitting of the Flink SQL, the simulator, and live mode end to end against a fake Lightning Query API, which also checks that only Lightning-supported SQL is sent (no joins or aggregates).
+32 tests:
+
+- the cost model and guardrail
+- Lightning response parsing for both transports, including the Query API's 202 → poll → presigned-result flow and MCP sessions over SSE
+- splitting of the Flink SQL, and teardown matching deploy
+- the feeder's Avro encoding
+- the simulator at both hubs, including the CGK spokes, WIB messages and radar
+- the static build and the browser API behind the hosted demo
+- live mode end to end against a fake Lightning Query API, which also checks that only Lightning-supported SQL is sent (no joins or aggregates)
 
 ## Demo script (3 minutes)
 
-1. **The problem (30 s).** Radar: three arrivals holding over the Sierra. KPI tiles: how many connecting passengers are at risk across how many outbound flights.
+1. **The problem (30 s).** Radar over Java: three arrivals holding in thunderstorms over the Java Sea. KPI tiles: how many connecting passengers are at risk across how many outbound flights.
 2. **One decision (60 s).** Take the top card. Show the inbound banks, how many minutes each needs, and the cap. Read the verdict: hold N minutes, protected vs rebooked, net benefit, and the rationale with its numbers. Open **Agent trace**: the prompt, the four Lightning queries the agent made, and its JSON answer.
-3. **The opposite call (30 s).** A card that says **DEPART ON TIME**: the needed hold is above the cap, so passengers are rebooked on the next flight and rooms are blocked at the cheapest partner hotel with space, before they land.
+3. **The opposite call (30 s).** A card that says **DEPART ON TIME**: the needed hold is above the cap, so passengers are rebooked on the next flight to the same city. When the wait is over 6 h, rooms are blocked at the cheapest partner hotel near CGK with space (Orchardz Hotel Bandara is sold out), before they land.
 4. **Change the world (30 s).** Press **Inject ATC hold**. New banks go at risk, the cards say *re-assessing*, and new decisions arrive within seconds.
-5. **Close the loop (30 s).** **Approve** a hold: the outbound ETD moves, the activity feed logs it. Look up a passenger to show the message they get.
+5. **Close the loop (30 s).** **Approve** a hold: the outbound ETD moves, and the activity feed logs it. Look up a passenger to show the message they get, with times in WIB.
 
-## Assumptions and open items
+## Status and assumptions
 
-- **Not yet run on Confluent Cloud.** The Flink SQL follows the Streaming Agents and Lightning Tables docs but has not been executed. Things to watch on the first deploy:
-  - `TO_CHANGELOG` over a view carrying a `scan.startup.mode` hint
-  - `AI_RUN_AGENT` fed by `TO_CHANGELOG` output
-  - ``CAST(`key` AS STRING)`` on the raw-keyed topics
-- **The Lightning Query API response shape is inferred** from the docs and from the RTCE `queryData` output captured from the shared cluster. The parser accepts both shapes.
-- **Hotel rates and the cost constants are illustrative.** They are one frozen object in `policy.mjs`, and the same values are in the agent prompt.
-- **Times are UTC**, matching the topics.
+- **Ran end to end on Confluent Cloud** on a fresh trial account (AWS us-east-1) with the SFO data:
+  - the Datagen connector and all five long-running Flink statements
+  - Lightning on the agent's tables
+  - the dashboard reading live decisions over the Lightning Query API
+  - Stream Lineage tracing `flight_status` and `passenger_itineraries` through `connection_banks` and `hold_decisions` to `passenger_outcomes` and `hub_kpis`
+
+  The first deploy turned up one fix: Flink on Confluent Cloud rejects a correlated `CROSS JOIN LATERAL` subquery, so `connection_banks` computes `connection_min` in a derived table.
+- **CGK runs in the simulator and the hosted demo.** Running it live means feeding CGK flights and deploying the pipeline with the hub and the agent prompt changed from SFO.
+- **The block times, hotel rates and cost constants are illustrative.** The cost constants are one frozen object in `policy.mjs`, and the same values are in the agent prompt.
+- **Times.** The topics are in UTC. The dashboard shows the hub's local time: WIB at CGK.
 
 ## Layout
 
 ```
-flink/            Flink SQL, deployed in file order by scripts/deploy.mjs
-app/shared/       cost model, view model, simulator (also loaded by the browser)
-app/server/       zero-dependency HTTP server, Lightning clients, live/sim sources
-app/public/       dashboard
-scripts/deploy.mjs
+flink/              Flink SQL, deployed in file order by scripts/deploy.mjs
+app/shared/         cost model, view model, hub profiles, simulator (Node and browser)
+app/server/         zero-dependency HTTP server, Lightning clients, live source
+app/public/         dashboard, plus local-api.js for the static build
+scripts/            provision, seed, feed, deploy, teardown, build-static
+vercel.json         static build for the hosted demo
 test/
 ```

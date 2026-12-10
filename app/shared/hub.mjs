@@ -44,7 +44,8 @@ export const AIRPORTS = Object.freeze({
 /**
  * Hub profiles: the airports the simulator flies, their block times (minutes), the partner
  * hotels, the local clock the dashboard shows, and when the day's connection bank starts.
- * Pick one with HUB=<code> (default SFO). The live pipeline in flink/ is deployed for SFO.
+ * Pick one with HUB=<code>: the simulator and the hosted demo default to CGK, live mode to SFO,
+ * because the pipeline in flink/ and the agent prompt are written for the SFO dataset.
  */
 export const HUBS = Object.freeze({
   SFO: {

@@ -34,6 +34,21 @@ function hashStr(s) {
 }
 const ymd = (ms) => new Date(ms).toISOString().slice(0, 10).replaceAll('-', '');
 
+/**
+ * A simulated start time inside the hub's connection bank, so the dashboard always has traffic:
+ * `nowMs` itself while a bank is running (one hour in to 16 hours in), otherwise three hours into
+ * the next bank. The bank is the 90 inbound and 90 outbound flights #buildDay lays out from the
+ * profile's bankStartUtcMin.
+ */
+export function activeStartMs(hub, nowMs = Date.now()) {
+  const profile = hubProfile(hub);
+  const d0 = new Date(nowMs);
+  const day = Date.UTC(d0.getUTCFullYear(), d0.getUTCMonth(), d0.getUTCDate());
+  const anchors = [-1, 0, 1, 2].map((d) => day + d * 24 * 60 * MIN + profile.bankStartUtcMin * MIN);
+  if (anchors.some((a) => nowMs >= a + 60 * MIN && nowMs <= a + 960 * MIN)) return nowMs;
+  return anchors.find((a) => a + 60 * MIN > nowMs) + 180 * MIN;
+}
+
 export class HubSim {
   constructor({ startMs = Date.now(), speed = 1, seed = 42, initialDisruption = true, hub = 'SFO' } = {}) {
     this.profile = hubProfile(hub);
