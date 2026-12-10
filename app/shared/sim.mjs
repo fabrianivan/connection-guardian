@@ -1,4 +1,4 @@
-// Offline simulator for the SFO hub.
+// Offline simulator for one airline hub (SFO by default, or any profile in HUBS, e.g. CGK).
 //
 // It produces rows with exactly the same table names and columns as the live
 // Lightning Tables (flight_status, flight_telemetry, passenger_state, hotel_inventory,
@@ -9,17 +9,10 @@
 //
 // Pure ES module: runs in Node and in the browser.
 
-import { AIRPORTS, bearingDeg, destinationPoint, distanceNm, formatTs } from './hub.mjs';
+import { AIRPORTS, bearingDeg, destinationPoint, distanceNm, formatTs, hubProfile } from './hub.mjs';
 import { POLICY, evaluateHold, cheapestHotel } from './policy.mjs';
 import { banksFromPassengers, nextDeparture, parseTs } from './hub.mjs';
 
-const CITIES = ['ORD', 'SEA', 'LAX', 'DEN', 'PHX', 'DFW', 'ATL', 'JFK', 'BOS', 'MSP', 'LAS', 'SAN', 'PDX', 'SLC', 'IAH'];
-const BLOCK_MIN = { ORD: 235, SEA: 102, LAX: 64, DEN: 135, PHX: 100, DFW: 192, ATL: 268, JFK: 319, BOS: 332, MSP: 206, LAS: 72, SAN: 76, PDX: 88, SLC: 94, IAH: 211 };
-const HOTELS = [
-  { name: 'SFO Airport Marriott Waterfront', rooms: 149, rate: 229 },
-  { name: 'Hilton SFO Airport Bayfront', rooms: 109, rate: 249 },
-  { name: 'Grand Hyatt at SFO', rooms: 0, rate: 329 },
-];
 const MIN = 60_000;
 const HOLD_FIX_NM = 124;
 const FINAL_APPROACH_MIN = 25;
@@ -42,14 +35,17 @@ function hashStr(s) {
 const ymd = (ms) => new Date(ms).toISOString().slice(0, 10).replaceAll('-', '');
 
 export class HubSim {
-  constructor({ startMs = Date.now(), speed = 1, seed = 42, initialDisruption = true } = {}) {
+  constructor({ startMs = Date.now(), speed = 1, seed = 42, initialDisruption = true, hub = 'SFO' } = {}) {
+    this.profile = hubProfile(hub);
+    this.hub = this.profile.code;
+    this.cities = Object.keys(this.profile.spokes);
     this.seed = seed;
     this.speed = speed;
     this.simStart = startMs;
     this.realStart = Date.now();
     this.flights = new Map();
     this.paxByInbound = new Map();
-    this.hotels = HOTELS.map((h) => ({ ...h }));
+    this.hotels = this.profile.hotels.map((h) => ({ ...h }));
     this.decisions = new Map(); // outbound -> hold_decisions row
     this.signatures = new Map(); // outbound -> bank signature last decided on
     this.pending = new Map(); // outbound -> { dueReal, signature }
@@ -60,7 +56,7 @@ export class HubSim {
     const day = Date.UTC(new Date(startMs).getUTCFullYear(), new Date(startMs).getUTCMonth(), new Date(startMs).getUTCDate());
     for (const d of [-1, 0, 1]) this.#buildDay(day + d * 24 * 60 * MIN);
     this.lastHotelDrain = startMs;
-    if (initialDisruption) this.injectDisruption({ count: 3, minHold: 40, maxHold: 85, immediate: true, label: 'Thunderstorms over the Sierra: SFO arrivals in holding' });
+    if (initialDisruption) this.injectDisruption({ count: 3, minHold: 40, maxHold: 85, immediate: true, label: `${this.profile.weather}: ${this.hub} arrivals in holding` });
   }
 
   now() {
@@ -75,29 +71,29 @@ export class HubSim {
   }
 
   #buildDay(dayMs) {
-    // Flight date D: the bank starts at 19:00 UTC on D-1, like the live dataset.
-    const anchor = dayMs - 5 * 60 * MIN;
+    // Flight date D: the bank starts at the profile's hour (SFO: 19:00 UTC on D-1, like the live dataset).
+    const anchor = dayMs + this.profile.bankStartUtcMin * MIN;
     const date = ymd(dayMs);
     const r = mulberry32(hashStr(`${this.seed}-${date}`));
     for (let i = 0; i < 90; i++) {
-      const city = CITIES[i % CITIES.length];
+      const city = this.cities[i % this.cities.length];
       const sta = anchor + 2 * MIN + Math.round(i * 11.5 * MIN);
-      const std = sta - BLOCK_MIN[city] * MIN;
+      const std = sta - this.profile.spokes[city] * MIN;
       const x = r();
       const depDelay = x < 0.65 ? Math.round(-4 + r() * 12) : x < 0.9 ? Math.round(10 + r() * 30) : Math.round(45 + r() * 60);
       const enroute = Math.round(-6 + r() * 14);
       this.flights.set(`RA${101 + i}-${date}`, {
-        id: `RA${101 + i}-${date}`, origin: city, destination: POLICY.hub, std, sta,
+        id: `RA${101 + i}-${date}`, origin: city, destination: this.hub, std, sta,
         etd: std + depDelay * MIN, eta: sta + (depDelay + enroute) * MIN, holdUntil: null, heldMinutes: 0,
       });
     }
     for (let j = 0; j < 90; j++) {
-      const city = CITIES[j % CITIES.length];
+      const city = this.cities[j % this.cities.length];
       const std = anchor + 32 * MIN + Math.round(j * 12.6 * MIN);
-      const sta = std + BLOCK_MIN[city] * MIN;
+      const sta = std + this.profile.spokes[city] * MIN;
       const late = r() < 0.15 ? Math.round(5 + r() * 20) : 0;
       this.flights.set(`RA${601 + j}-${date}`, {
-        id: `RA${601 + j}-${date}`, origin: POLICY.hub, destination: city, std, sta,
+        id: `RA${601 + j}-${date}`, origin: this.hub, destination: city, std, sta,
         etd: std + late * MIN, eta: sta + late * MIN, holdUntil: null, heldMinutes: 0,
       });
     }
@@ -105,7 +101,7 @@ export class HubSim {
 
   #outboundsBetween(fromMs, toMs) {
     const out = [];
-    for (const f of this.flights.values()) if (f.origin === POLICY.hub && f.std >= fromMs && f.std <= toMs) out.push(f);
+    for (const f of this.flights.values()) if (f.origin === this.hub && f.std >= fromMs && f.std <= toMs) out.push(f);
     return out;
   }
 
@@ -127,11 +123,11 @@ export class HubSim {
   }
 
   /** Put airborne inbound flights that are due soon into a holding pattern. */
-  injectDisruption({ count = 3, minHold = 30, maxHold = 75, immediate = false, label = 'ATC ground delay program at SFO: arrivals holding' } = {}) {
+  injectDisruption({ count = 3, minHold = 30, maxHold = 75, immediate = false, label = `ATC ground delay program at ${this.hub}: arrivals holding` } = {}) {
     const now = this.now();
     const r = mulberry32(hashStr(`${this.seed}-wx-${Math.floor(now / MIN)}`));
     const eligible = [...this.flights.values()]
-      .filter((f) => f.destination === POLICY.hub && f.etd < now && f.eta > now + 5 * MIN && !f.holdUntil)
+      .filter((f) => f.destination === this.hub && f.etd < now && f.eta > now + 5 * MIN && !f.holdUntil)
       .filter((f) => { const fix = this.#fixTime(f); return fix > now - 15 * MIN && fix < now + 25 * MIN; })
       .sort((a, b) => a.eta - b.eta)
       .slice(0, count + 2);
@@ -150,7 +146,7 @@ export class HubSim {
 
   #fixTime(f) {
     // Time the flight reaches the holding fix on its original track.
-    const total = distanceNm(AIRPORTS[f.origin], AIRPORTS[POLICY.hub]);
+    const total = distanceNm(AIRPORTS[f.origin], AIRPORTS[this.hub]);
     const frac = Math.max(0, (total - HOLD_FIX_NM) / total);
     return f.etd + frac * ((f.preHoldEta ?? f.eta) - f.etd);
   }
@@ -167,7 +163,7 @@ export class HubSim {
     const base = { key: f.id, as_of: formatTs(now), hold_ends_at: null, vertical_speed_fpm: 0 };
     if (now < f.etd) return { ...base, stage: 'SCHEDULED', latitude: from[0], longitude: from[1], altitude_ft: 0, ground_speed_kt: 0, heading_deg: bearingDeg(from, to), distance_to_go_nm: total };
     if (now >= f.eta) return { ...base, stage: 'LANDED', latitude: to[0], longitude: to[1], altitude_ft: 0, ground_speed_kt: 0, heading_deg: 0, distance_to_go_nm: 0 };
-    const inbound = f.destination === POLICY.hub;
+    const inbound = f.destination === this.hub;
     let togo;
     let stage;
     if (inbound && f.holdUntil && now < f.holdUntil + FINAL_APPROACH_MIN * MIN) {
@@ -200,7 +196,7 @@ export class HubSim {
   }
 
   #status(f, now) {
-    const inbound = f.destination === POLICY.hub;
+    const inbound = f.destination === this.hub;
     const late = (f.eta - f.sta) / MIN;
     if (now >= f.eta) return 'LANDED';
     if (now >= f.etd) return inbound ? (late > 15 ? 'DELAYED' : 'ON_TIME') : 'DEPARTED';
@@ -250,7 +246,7 @@ export class HubSim {
   #passengerState(now) {
     const rows = [];
     for (const inbound of this.flights.values()) {
-      if (inbound.destination !== POLICY.hub || inbound.eta < now - 20 * MIN || inbound.sta > now + 5 * 60 * MIN) continue;
+      if (inbound.destination !== this.hub || inbound.eta < now - 20 * MIN || inbound.sta > now + 5 * 60 * MIN) continue;
       for (const p of this.#passengers(inbound)) {
         const out = this.flights.get(p.outbound);
         if (!out || out.etd <= now) continue;
@@ -300,14 +296,15 @@ export class HubSim {
   }
 
   #decide(out, banks, flightRows, pending, now) {
-    const alt = nextDeparture(flightRows, out.destination, out.std, out.id);
+    const alt = nextDeparture(flightRows, out.destination, out.std, out.id, this.hub);
     const alternativeWaitMin = alt ? Math.round((alt.std - out.std) / MIN) : null;
     const hotels = this.hotels.map((h) => ({ name: h.name, available: h.rooms, rate: h.rate }));
     const b = evaluateHold({ banks, outboundStatus: this.#status(out, now), alternativeWaitMin, hotels });
     const requestId = `${out.id}-${(++this.requestSeq).toString(36).padStart(4, '0')}`;
     const flight = out.id.split('-')[0];
     const altFlight = alt ? alt.flightId.split('-')[0] : null;
-    const altTime = alt ? new Date(alt.std).toISOString().slice(11, 16) : null;
+    // Passengers get the local time of their new flight.
+    const altTime = alt ? `${new Date(alt.std + this.profile.tz.offsetMin * MIN).toISOString().slice(11, 16)} ${this.profile.tz.label}` : null;
     const hotelName = b.hotel?.name || null;
     const inbound = b.banks.map((x) => `${x.inboundFlightId.split('-')[0]} (${x.pax} pax, ${x.connectionMin} min)`).join(', ');
     const rationale =
@@ -322,7 +319,7 @@ export class HubSim {
       net_benefit_usd: b.netBenefit, alternative_flight_id: alt?.flightId || null, hotel_name: b.overnight ? hotelName : null,
       hotel_rooms_to_block: b.hotelRoomsToBlock, confidence: b.decision === 'HOLD' ? 0.86 : 0.9, rationale,
       passenger_message_protected: `Good news: ${flight} to ${out.destination} is being held for you. An agent will meet you at the gate. Please go straight to your connecting gate when you land.`,
-      passenger_message_reaccommodated: `Your inbound flight is delayed and you will miss ${flight}. We have already rebooked you on ${altFlight || 'the next flight'}${altTime ? ` at ${altTime} UTC` : ''}${b.overnight && hotelName ? ` and reserved a room at ${hotelName}` : ''}. No action needed.`,
+      passenger_message_reaccommodated: `Your inbound flight is delayed and you will miss ${flight}. We have already rebooked you on ${altFlight || 'the next flight'}${altTime ? ` at ${altTime}` : ''}${b.overnight && hotelName ? ` and reserved a room at ${hotelName}` : ''}. No action needed.`,
     };
     const row = {
       key: out.id, outbound_flight_id: out.id, request_id: requestId, pax_at_risk: b.paxAtRisk, agent_status: 'SUCCESS',
@@ -351,12 +348,12 @@ export class HubSim {
     const now = this.now();
     const trigger = b.banks[0];
     const steps = [
-      ['CHAT_MESSAGES', { role: 'user', content: `Connection bank changed at SFO. Inbound ${trigger.inboundFlightId} -> outbound ${out.id} to ${out.destination} (STD ${formatTs(out.std).slice(0, 19)} UTC): ${trigger.pax} connecting passengers, connection ${trigger.connectionMin} min, hold needed ${trigger.holdNeededMin} min. Current time ${formatTs(now).slice(0, 19)} UTC. Decide Hold-or-Go for outbound flight ${out.id} considering ALL its at-risk banks.` }],
+      ['CHAT_MESSAGES', { role: 'user', content: `Connection bank changed at ${this.hub}. Inbound ${trigger.inboundFlightId} -> outbound ${out.id} to ${out.destination} (STD ${formatTs(out.std).slice(0, 19)} UTC): ${trigger.pax} connecting passengers, connection ${trigger.connectionMin} min, hold needed ${trigger.holdNeededMin} min. Current time ${formatTs(now).slice(0, 19)} UTC. Decide Hold-or-Go for outbound flight ${out.id} considering ALL its at-risk banks.` }],
       ['TOOL_CALL_REQUEST', { tool: 'queryData', arguments: { topic_name: 'connection_banks', query: `SELECT * FROM "connection_banks" WHERE "outbound_flight_id" = '${out.id}'`, max_result_rows: 50 } }],
       ['TOOL_RESPONSE', { rows: b.banks.map((x) => ({ key: `${out.id}|${x.inboundFlightId}`, inbound_flight_id: x.inboundFlightId, pax: x.pax, connection_min: x.connectionMin, hold_needed_min: x.holdNeededMin })) }],
       ['TOOL_CALL_REQUEST', { tool: 'queryData', arguments: { topic_name: 'flight_telemetry', query: `SELECT "key","stage","distance_to_go_nm","hold_ends_at" FROM "flight_telemetry" WHERE "key" IN (${ids})`, max_result_rows: 10 } }],
       ['TOOL_RESPONSE', { rows: b.banks.map((x) => { const f = this.flights.get(x.inboundFlightId); const tel = f ? this.#telemetry(f, now) : {}; return { key: x.inboundFlightId, stage: tel.stage || null, distance_to_go_nm: tel.distance_to_go_nm != null ? Math.round(tel.distance_to_go_nm) : null, hold_ends_at: tel.hold_ends_at || null }; }) }],
-      ['TOOL_CALL_REQUEST', { tool: 'queryData', arguments: { topic_name: 'flight_status', query: `SELECT "key","scheduled_departure","status" FROM "flight_status" WHERE "origin" = 'SFO' AND "destination" = '${out.destination}' AND "scheduled_departure" > '${formatTs(out.std)}' ORDER BY "scheduled_departure" ASC LIMIT 2`, max_result_rows: 2 } }],
+      ['TOOL_CALL_REQUEST', { tool: 'queryData', arguments: { topic_name: 'flight_status', query: `SELECT "key","scheduled_departure","status" FROM "flight_status" WHERE "origin" = '${this.hub}' AND "destination" = '${out.destination}' AND "scheduled_departure" > '${formatTs(out.std)}' ORDER BY "scheduled_departure" ASC LIMIT 2`, max_result_rows: 2 } }],
       ['TOOL_RESPONSE', { rows: alt ? [{ key: alt.flightId, scheduled_departure: formatTs(alt.std), status: 'ON_TIME' }] : [] }],
     ];
     if (b.overnight) {
@@ -398,4 +395,4 @@ export class HubSim {
   }
 }
 
-export { CITIES, BLOCK_MIN, HOTELS, cheapestHotel, parseTs };
+export { cheapestHotel, parseTs };

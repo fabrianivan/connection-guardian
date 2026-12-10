@@ -4,8 +4,9 @@ import { HubSim } from '../shared/sim.mjs';
 import { buildHubView } from '../shared/hub.mjs';
 
 export class SimSource {
-  constructor({ speed = 1, seed = 42 } = {}) {
-    this.sim = new HubSim({ speed, seed });
+  constructor({ speed = 1, seed = 42, hub = 'SFO' } = {}) {
+    this.sim = new HubSim({ speed, seed, hub });
+    this.hub = this.sim.hub;
     this.status = { ok: true, lastRefresh: null, errors: {}, pipeline: { connection_banks: true, hold_decisions: true, agent_events: true }, latencyMs: 0, queries: 0 };
     this.timer = null;
   }
@@ -37,7 +38,7 @@ export class SimSource {
   view(actions) {
     const t = this.sim.tables();
     const passenger_state = t.passenger_state.filter((p) => p.risk === 'HIGH');
-    return buildHubView({ ...t, passenger_state }, { nowMs: this.sim.now(), actions });
+    return buildHubView({ ...t, passenger_state }, { nowMs: this.sim.now(), actions, hub: this.hub });
   }
 
   async passenger(passengerId) {

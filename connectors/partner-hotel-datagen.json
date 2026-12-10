@@ -1,0 +1,13 @@
+{
+  "name": "partner-hotel-availability",
+  "connector.class": "DatagenSource",
+  "kafka.auth.mode": "KAFKA_API_KEY",
+  "kafka.api.key": "${KAFKA_API_KEY}",
+  "kafka.api.secret": "${KAFKA_API_SECRET}",
+  "kafka.topic": "partner_hotel_feed",
+  "output.data.format": "AVRO",
+  "schema.string": "{\"type\":\"record\",\"name\":\"HotelAvailability\",\"namespace\":\"ra.partners\",\"fields\":[{\"name\":\"hotel_name\",\"type\":{\"type\":\"string\",\"arg.properties\":{\"options\":[\"SFO Airport Marriott Waterfront\",\"Hilton SFO Airport Bayfront\",\"Westin SFO Airport\",\"Grand Hyatt at SFO\"]}}},{\"name\":\"available_rooms\",\"type\":{\"type\":\"int\",\"arg.properties\":{\"range\":{\"min\":0,\"max\":160}}}}]}",
+  "schema.keyfield": "hotel_name",
+  "max.interval": "15000",
+  "tasks.max": "1"
+}

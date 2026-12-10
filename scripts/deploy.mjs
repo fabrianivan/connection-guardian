@@ -11,6 +11,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { TRANSIENT } from './cc.mjs';
 import { loadDotEnv, ROOT } from '../app/server/config.mjs';
 
 const args = new Set(process.argv.slice(2));
@@ -106,7 +107,14 @@ function confluent(cliArgs, { allowFail = false } = {}) {
     console.log(`  $ confluent ${shown}`);
     return { status: 0, stdout: '', stderr: '' };
   }
-  const r = spawnSync('confluent', cliArgs, { encoding: 'utf8' });
+  let r;
+  for (let attempt = 1; ; attempt++) {
+    r = spawnSync('confluent', cliArgs, { encoding: 'utf8', timeout: 300000 });
+    // Network hiccups (TLS handshake timeout, connection reset, token refresh) are retried;
+    // anything else, including "not found", is the real answer.
+    if (r.status === 0 || attempt >= 5 || !TRANSIENT.test(`${r.stderr}${r.stdout}${r.error?.message || ''}`)) break;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000 * attempt);
+  }
   if (r.status !== 0 && !allowFail) {
     console.error(`  ✗ confluent ${shown}\n${mask(r.stderr || r.stdout)}`);
     process.exit(1);
@@ -144,6 +152,10 @@ function deployFlink() {
       const head = mask(sql.replace(/\s+/g, ' ')).slice(0, 110);
       if (!DRY) {
         const existing = confluent(['flink', 'statement', 'describe', name, '--cloud', 'aws', '--region', region, '--environment', env.CONFLUENT_ENV_ID, '-o', 'json'], { allowFail: true });
+        if (existing.status !== 0 && !/not\s*found|does\s*not\s*exist|404/i.test(`${existing.stderr}${existing.stdout}`)) {
+          console.error(`  ✗ cannot tell whether ${name} exists:\n${mask(existing.stderr || existing.stdout)}`);
+          process.exit(1);
+        }
         if (existing.status === 0) {
           const status = (() => { try { return JSON.parse(existing.stdout).status; } catch { return ''; } })();
           if (/RUNNING|COMPLETED/i.test(status)) {
@@ -165,6 +177,9 @@ function deployFlink() {
         // DDL finishes in seconds; INSERTs keep running, so only wait for them to start.
         ...(isInsert ? [] : ['--wait']),
       ]);
+      // A table or view created a moment ago can still be invisible to the next statement on a
+      // fresh cluster ("does not exist"): give the catalog a few seconds after each DDL.
+      if (!DRY && !isInsert) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8000);
     });
   }
 }

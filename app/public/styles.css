@@ -64,8 +64,11 @@ select, input { background: var(--panel-2); color: var(--text); border: 1px soli
 /* Radar */
 #radar { width: 100%; aspect-ratio: 1; display: block; }
 .ring { fill: none; stroke: #1f2c48; }
-.ring-label { fill: #51607f; font-size: 9px; }
-.spoke { fill: #51607f; font-size: 9px; font-weight: 600; }
+.ring-label { fill: #6b7a99; font-size: 9px; }
+.spoke { fill: #a9b6cf; font-size: 10px; font-weight: 700; paint-order: stroke; stroke: #0b1220; stroke-width: 3px; }
+.hub-label { fill: var(--cyan); }
+.airport { fill: #a9b6cf; }
+.land { fill: #22385a; stroke: #4a6b9a; stroke-width: 0.8; stroke-linejoin: round; }
 .hub { fill: var(--cyan); }
 .plane.in { fill: var(--cyan); }
 .plane.out { fill: #7684a3; }

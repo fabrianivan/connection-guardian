@@ -147,7 +147,7 @@ export class LiveSource {
 
   view(actions) {
     const passenger_state = (this.tables.passenger_state || []).filter((p) => String(p.risk).toUpperCase() === 'HIGH');
-    return buildHubView({ ...this.tables, passenger_state }, { nowMs: Date.now(), actions });
+    return buildHubView({ ...this.tables, passenger_state }, { nowMs: Date.now(), actions, hub: this.hub });
   }
 
   async passenger(passengerId) {

@@ -3,6 +3,7 @@
 // Pure ES module: runs in Node and in the browser.
 
 import { POLICY, evaluateHold, guardrail, holdNeeded } from './policy.mjs';
+import { LAND } from './maps.mjs';
 
 export const AIRPORTS = Object.freeze({
   SFO: [37.6188, -122.375],
@@ -21,7 +22,70 @@ export const AIRPORTS = Object.freeze({
   PDX: [45.5898, -122.5951],
   SLC: [40.7899, -111.9791],
   IAH: [29.9902, -95.3368],
+  // Indonesia
+  CGK: [-6.1256, 106.6559],
+  DPS: [-8.7482, 115.1675],
+  SUB: [-7.3798, 112.7869],
+  KNO: [3.6422, 98.8853],
+  UPG: [-5.0617, 119.554],
+  BPN: [-1.2683, 116.8945],
+  YIA: [-7.9007, 110.0573],
+  PLM: [-2.8983, 104.6997],
+  PKU: [0.4608, 101.4445],
+  BTH: [1.121, 104.119],
+  PNK: [-0.1507, 109.4039],
+  BDJ: [-3.4424, 114.7626],
+  MDC: [1.5493, 124.9259],
+  LOP: [-8.7573, 116.2767],
+  PDG: [-0.7869, 100.2809],
+  DJJ: [-2.577, 140.5163],
 });
+
+/**
+ * Hub profiles: the airports the simulator flies, their block times (minutes), the partner
+ * hotels, the local clock the dashboard shows, and when the day's connection bank starts.
+ * Pick one with HUB=<code> (default SFO). The live pipeline in flink/ is deployed for SFO.
+ */
+export const HUBS = Object.freeze({
+  SFO: {
+    code: 'SFO',
+    name: 'San Francisco International',
+    tz: { label: 'UTC', offsetMin: 0 },
+    bankStartUtcMin: -5 * 60, // 19:00 UTC the day before
+    spokes: { ORD: 235, SEA: 102, LAX: 64, DEN: 135, PHX: 100, DFW: 192, ATL: 268, JFK: 319, BOS: 332, MSP: 206, LAS: 72, SAN: 76, PDX: 88, SLC: 94, IAH: 211 },
+    hotels: [
+      { name: 'SFO Airport Marriott Waterfront', rooms: 149, rate: 229 },
+      { name: 'Hilton SFO Airport Bayfront', rooms: 109, rate: 249 },
+      { name: 'Grand Hyatt at SFO', rooms: 0, rate: 329 },
+    ],
+    weather: 'Thunderstorms over the Sierra',
+    // Approach radar: log scale out to maxNm; a small k spreads the airspace near the hub.
+    radar: { maxNm: 2600, k: 40, rings: [100, 500, 1000, 2000] },
+    land: [],
+  },
+  CGK: {
+    code: 'CGK',
+    name: 'Soekarno-Hatta International, Jakarta',
+    tz: { label: 'WIB', offsetMin: 7 * 60 },
+    bankStartUtcMin: -2 * 60, // 22:00 UTC the day before = 05:00 WIB
+    spokes: { DPS: 110, SUB: 85, KNO: 140, UPG: 140, BPN: 120, YIA: 75, PLM: 60, PKU: 100, BTH: 100, PNK: 85, BDJ: 100, MDC: 200, LOP: 115, PDG: 105, DJJ: 315 },
+    hotels: [
+      { name: 'FM7 Resort Hotel Jakarta', rooms: 120, rate: 68 },
+      { name: 'Swiss-Belinn Airport Jakarta', rooms: 90, rate: 55 },
+      { name: 'Orchardz Hotel Bandara', rooms: 0, rate: 49 },
+    ],
+    weather: 'Thunderstorms over the Java Sea',
+    // A larger k keeps the map close to true distances, so the islands stay recognisable.
+    // fit: crop the scope to the land and airports instead of the full circle.
+    radar: { maxNm: 1250, k: 300, rings: [150, 500, 1000], fit: true },
+    land: LAND.CGK,
+  },
+});
+
+/** Profile of a hub code (case-insensitive); unknown codes fall back to SFO. */
+export function hubProfile(code) {
+  return HUBS[String(code || 'SFO').toUpperCase()] || HUBS.SFO;
+}
 
 const R_NM = 3440.065;
 const rad = (d) => (d * Math.PI) / 180;
@@ -112,10 +176,10 @@ export function banksFromConnectionRows(rows) {
 }
 
 /** Next departure from the hub to `destination` after `afterMs`. */
-export function nextDeparture(flightRows, destination, afterMs, excludeKey) {
+export function nextDeparture(flightRows, destination, afterMs, excludeKey, hub = POLICY.hub) {
   let best = null;
   for (const f of flightRows) {
-    if (f.origin !== POLICY.hub || f.destination !== destination || f.key === excludeKey) continue;
+    if (f.origin !== hub || f.destination !== destination || f.key === excludeKey) continue;
     if (String(f.status).toUpperCase() === 'CANCELLED') continue;
     const std = parseTs(f.scheduled_departure);
     if (std == null || std <= afterMs) continue;
@@ -157,7 +221,7 @@ function agentDecisionFromRow(r) {
  * @param {object} t rows by table name: flight_status, flight_telemetry, passenger_state (HIGH risk rows),
  *                   hotel_inventory, connection_banks (optional), hold_decisions (optional)
  */
-export function buildHubView(t, { nowMs = Date.now(), actions = {} } = {}) {
+export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode = POLICY.hub } = {}) {
   const flights = t.flight_status || [];
   const flightById = new Map(flights.map((f) => [f.key, f]));
   const telemetry = t.flight_telemetry || [];
@@ -192,7 +256,7 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {} } = {}) {
     const destination = f.destination || cr.destination || banks[0]?.finalDestination || '?';
     const std = parseTs(f.scheduled_departure || cr.outbound_std);
     const etd = parseTs(f.estimated_departure || cr.outbound_etd) ?? std;
-    const alt = std != null ? nextDeparture(flights, destination, std, outId) : null;
+    const alt = std != null ? nextDeparture(flights, destination, std, outId, hubCode) : null;
     const alternativeWaitMin = alt ? Math.round((alt.std - std) / 60000) : null;
     const baseline = evaluateHold({ banks, outboundStatus: status, alternativeWaitMin, hotels });
     const agentRow = decisionsByFlight.get(outId);
@@ -230,7 +294,7 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {} } = {}) {
   candidates.sort((a, b) => (a.minutesToDeparture ?? 1e9) - (b.minutesToDeparture ?? 1e9));
 
   // Flights for the approach radar.
-  const hub = AIRPORTS[POLICY.hub];
+  const hub = AIRPORTS[hubCode] || AIRPORTS[POLICY.hub];
   const radar = [];
   for (const r of telemetry) {
     const stage = String(r.stage || '').toUpperCase();
@@ -239,7 +303,7 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {} } = {}) {
     const lon = num(r.longitude);
     if (lat == null || lon == null) continue;
     const f = flightById.get(r.key) || {};
-    const inbound = f.destination ? f.destination === POLICY.hub : true;
+    const inbound = f.destination ? f.destination === hubCode : true;
     radar.push({
       id: r.key,
       flight: String(r.key).split('-')[0],

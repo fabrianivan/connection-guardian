@@ -29,6 +29,7 @@ flowchart LR
     PS[passenger_state]
     HI[hotel_inventory]
   end
+  DG["Datagen Source connector<br/>partner-hotel-availability"] --> PHF[partner_hotel_feed] -->|Flink| HI
   FS & PI --> CB["connection_banks<br/>(Flink SQL join, upsert)"]
   CB -->|"each bank change<br/>TO_CHANGELOG"| AG{{"hold_or_go_agent<br/>Streaming Agent<br/>AI_RUN_AGENT"}}
   AG <-->|"MCP tool: queryData"| RTCE[("Real-Time Context Engine<br/>Lightning Tables")]
@@ -41,6 +42,7 @@ flowchart LR
   Q --> UI["Ops dashboard<br/>approve / override"]
 ```
 
+0. **Partner hotel feed** ([`connectors/partner-hotel-datagen.json`](connectors/partner-hotel-datagen.json), [`flink/seed/02_hotel_feed.sql`](flink/seed/02_hotel_feed.sql)): a fully managed **Datagen Source connector** stands in for the partner hotels' availability feed. Flink turns it into `hotel_inventory` with the contracted rate per hotel. The agent reads that table when a misconnect means an overnight stay.
 1. **`connection_banks`** ([`flink/02_connection_banks.sql`](flink/02_connection_banks.sql)): Flink joins itineraries with both legs' flight status into one row per (outbound, inbound) group of at-risk connecting passengers, with `connection_min` and `hold_needed_min`. It is an upsert table, so an unchanged recomputation is dropped instead of re-triggering the model.
 2. **`hold_or_go_agent`** ([`flink/03_streaming_agent.sql`](flink/03_streaming_agent.sql)): `CREATE AGENT … USING TOOLS hub_context`. The tool is the Real-Time Context Engine's MCP server (`CREATE CONNECTION … type mcp_server`), so on each trigger the agent itself queries Lightning Tables: every bank for that outbound, telemetry for each inbound (a holding aircraft lands no earlier than `hold_ends_at` + 25 min, not at its stale ETA), the next flight to the same destination, and hotel availability. `AI_RUN_AGENT` runs it per bank change; every step is logged to `agent_events`.
 3. **`hold_decisions`**, **`passenger_outcomes`**, **`hub_kpis`** ([`04`](flink/04_passenger_outcomes.sql), [`05`](flink/05_hub_kpis.sql)): structured output, per-passenger outcome and message, hub totals. All Lightning-enabled.
@@ -57,6 +59,14 @@ npm run sim
 ```
 
 Open http://localhost:8787. The simulator produces the same table rows and columns as the live pipeline: an SFO bank structure (RA1xx inbound, RA6xx outbound, 15 spokes, real block times), thunderstorm holding, hotels filling up, and a simulated agent that takes 1.5–4 s per decision. Use **Inject ATC hold** to put more arrivals into holding, and the speed selector to run the clock faster.
+
+To run the same hub operations at **Soekarno-Hatta (CGK)** with Indonesian domestic spokes (DPS, SUB, KNO, UPG, BPN, YIA, PLM, PKU, BTH, PNK, BDJ, MDC, LOP, PDG, DJJ), choose the hub with `HUB`:
+
+```bash
+HUB=CGK npm run sim
+```
+
+The radar then draws the Indonesian coastlines and uses a scale fitted to the archipelago. Clocks and passenger messages show WIB, and the partner hotels are the ones near CGK. Hub profiles live in `HUBS` in [`app/shared/hub.mjs`](app/shared/hub.mjs) and coastlines in [`app/shared/maps.mjs`](app/shared/maps.mjs). The deployed Flink pipeline and agent prompt are written for SFO, so `HUB=CGK` is for the simulator.
 
 ### Live on Confluent Cloud
 
@@ -84,9 +94,41 @@ Open http://localhost:8787. The simulator produces the same table rows and colum
    npm start
    ```
 
-   The header badge shows `LIVE` and the p50 Lightning latency. Until the agent's tables exist, the dashboard falls back to `passenger_state` for the at-risk view and marks the missing pipeline stages.
+   The header badge shows `Live` and when the data was last refreshed. Until the agent's tables exist, the dashboard falls back to `passenger_state` for the at-risk view and marks the missing pipeline stages.
 
 Optional: set `KAFKA_REST_*` to publish each controller approval or override to an `ops_actions` topic.
+
+### Live on your own, empty Confluent Cloud account
+
+When the cluster doesn't already carry the airline topics, four commands set everything up. They use the trial credit, and every resource is named `connection-guardian`:
+
+```bash
+npm run provision -- --environment env-xxxxxx
+```
+
+This creates a Basic Kafka cluster and a Flink compute pool on AWS us-east-1, plus a Global API key, and writes `.env`.
+
+```bash
+npm run seed
+```
+
+This creates the Datagen connector, the source tables ([`flink/seed/01_sources.sql`](flink/seed/01_sources.sql)) and the hotel feed, and enables Lightning on the source topics.
+
+```bash
+npm run feed -- --minutes 60
+```
+
+This streams the hub simulator into `flight_status`, `flight_telemetry`, `passenger_itineraries` and `passenger_state` through Flink `INSERT … VALUES`, sending only changed rows each minute.
+
+```bash
+npm run deploy
+```
+
+To remove everything, including the cluster, compute pool, connector and keys:
+
+```bash
+npm run teardown -- --yes --infra
+```
 
 ### Tests
 

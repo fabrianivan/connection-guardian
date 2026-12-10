@@ -14,7 +14,10 @@
     "deploy": "node scripts/deploy.mjs",
     "deploy:dry": "node scripts/deploy.mjs --dry-run",
     "teardown": "node scripts/teardown.mjs",
-    "teardown:dry": "node scripts/teardown.mjs --dry-run"
+    "teardown:dry": "node scripts/teardown.mjs --dry-run",
+    "provision": "node scripts/provision.mjs",
+    "seed": "node scripts/seed.mjs",
+    "feed": "node scripts/feed.mjs"
   },
   "license": "MIT"
 }

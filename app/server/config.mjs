@@ -14,7 +14,8 @@ export function loadDotEnv(path = join(ROOT, '.env')) {
     if (!m) continue;
     let v = m[2];
     if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) v = v.slice(1, -1);
-    else v = v.replace(/\s+#.*$/, '');
+    else v = v.replace(/(^|\s+)#.*$/, ''); // `KEY=   # comment` is an empty value
+
     out[m[1]] = v;
   }
   return out;
@@ -40,6 +41,7 @@ export function loadConfig(env = { ...loadDotEnv(), ...process.env }) {
         : ''),
     refreshMs: Number(env.REFRESH_MS || 3000),
     simSpeed: Number(env.SIM_SPEED || 1),
+    hub: String(env.HUB || 'SFO').toUpperCase(),
     kafkaRest: {
       endpoint: (env.KAFKA_REST_ENDPOINT || '').replace(/\/+$/, ''),
       apiKey: env.KAFKA_API_KEY || '',

@@ -43,31 +43,37 @@ GROUP BY `inbound_flight_id`, `connecting_flight_id`;
 -- 02_connection_banks.sql
 INSERT INTO connection_banks
 SELECT
-  CONCAT(b.outbound_flight_id, '|', b.inbound_flight_id)              AS `key`,
-  b.outbound_flight_id,
-  o.`destination`,
-  o.`scheduled_departure`,
-  o.`estimated_departure`,
-  o.`status`,
-  b.inbound_flight_id,
-  i.`origin`,
-  i.`estimated_arrival`,
-  i.`status`,
-  b.pax,
-  c.connection_min,
-  30 - c.connection_min                                               AS hold_needed_min
-FROM bank_sizes AS b
-JOIN `flight_status` AS i ON CAST(i.`key` AS STRING) = b.inbound_flight_id
-JOIN `flight_status` AS o ON CAST(o.`key` AS STRING) = b.outbound_flight_id
-CROSS JOIN LATERAL (
-  SELECT CAST(FLOOR(CAST(TIMESTAMPDIFF(MINUTE, i.`estimated_arrival`,
-                                       COALESCE(o.`estimated_departure`, o.`scheduled_departure`)) AS DOUBLE) / 5) * 5 AS INT)
-         AS connection_min
-) AS c
-WHERE o.`origin` = 'SFO'
-  AND o.`status` NOT IN ('DEPARTED', 'LANDED', 'CANCELLED')
-  AND i.`status` <> 'CANCELLED'
-  AND c.connection_min < 45;
+  CONCAT(outbound_flight_id, '|', inbound_flight_id) AS `key`,
+  outbound_flight_id, destination, outbound_std, outbound_etd, outbound_status,
+  inbound_flight_id, inbound_origin, inbound_eta, inbound_status,
+  pax,
+  connection_min,
+  30 - connection_min                                AS hold_needed_min
+FROM (
+  SELECT
+    b.outbound_flight_id,
+    o.`destination`,
+    o.`scheduled_departure`   AS outbound_std,
+    o.`estimated_departure`   AS outbound_etd,
+    o.`status`                AS outbound_status,
+    o.`origin`                AS outbound_origin,
+    b.inbound_flight_id,
+    i.`origin`                AS inbound_origin,
+    i.`estimated_arrival`     AS inbound_eta,
+    i.`status`                AS inbound_status,
+    b.pax,
+    
+    CAST(FLOOR(CAST(TIMESTAMPDIFF(MINUTE, i.`estimated_arrival`,
+                                  COALESCE(o.`estimated_departure`, o.`scheduled_departure`)) AS DOUBLE) / 5) * 5 AS INT)
+                              AS connection_min
+  FROM bank_sizes AS b
+  JOIN `flight_status` AS i ON CAST(i.`key` AS STRING) = b.inbound_flight_id
+  JOIN `flight_status` AS o ON CAST(o.`key` AS STRING) = b.outbound_flight_id
+)
+WHERE outbound_origin = 'SFO'
+  AND outbound_status NOT IN ('DEPARTED', 'LANDED', 'CANCELLED')
+  AND inbound_status <> 'CANCELLED'
+  AND connection_min < 45;
 
 -- 03_streaming_agent.sql
 CREATE AGENT IF NOT EXISTS hold_or_go_agent

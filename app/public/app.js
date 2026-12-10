@@ -1,14 +1,17 @@
-import { AIRPORTS, bearingDeg, distanceNm } from '/shared/hub.mjs';
+import { AIRPORTS, bearingDeg, distanceNm, hubProfile } from '/shared/hub.mjs';
 
 const $ = (id) => document.getElementById(id);
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const flightNo = (id) => String(id || '').split('-')[0];
+// The hub the server runs (SFO, CGK, ...): radar spokes, labels and the local clock follow it.
+let HUB = hubProfile('SFO');
+const local = (ms) => new Date(ms + HUB.tz.offsetMin * 60000).toISOString();
 const hhmm = (v) => {
   if (!v) return '–';
   const s = String(v);
   const d = /\dT\d/.test(s) || s.endsWith('Z') ? new Date(s) : new Date(`${s.slice(0, 19).replace(' ', 'T')}Z`);
-  return Number.isNaN(d.getTime()) ? s.slice(11, 16) : d.toISOString().slice(11, 16);
+  return Number.isNaN(d.getTime()) ? s.slice(11, 16) : local(d.getTime()).slice(11, 16);
 };
 const money = (n) => (n == null ? '–' : `$${Math.round(n).toLocaleString('en-US')}`);
 const signed = (n) => (n > 0 ? `+${n}` : `${n}`);
@@ -32,6 +35,7 @@ async function refresh() {
 }
 
 function render(s) {
+  useHub(s.hub);
   renderHeader(s);
   renderKpis(s);
   renderRadar(s.radar || []);
@@ -43,15 +47,15 @@ function render(s) {
 function renderHeader(s) {
   const live = s.mode === 'live';
   $('mode').className = `badge ${live ? 'live' : 'sim'}`;
-  $('mode').textContent = live
-    ? `LIVE · Lightning Tables via ${s.transport === 'mcp' ? 'Real-Time Context Engine' : 'Query API'}`
-    : 'SIMULATION · no Confluent credentials';
-  $('clock').textContent = `${new Date(s.now).toISOString().slice(11, 19)} UTC`;
+  $('mode').textContent = live ? 'Live' : 'SIMULATION · no Confluent credentials';
+  // The data source stays one hover away.
+  $('mode').title = live ? `Lightning Tables via ${s.transport === 'mcp' ? 'Real-Time Context Engine' : 'Query API'}` : '';
+  $('clock').textContent = `${local(Date.parse(s.now)).slice(11, 19)} ${HUB.tz.label}`;
   const st = s.status || {};
   const age = st.lastRefresh ? Math.max(0, Math.round((Date.now() - Date.parse(st.lastRefresh)) / 1000)) : null;
   const errs = Object.keys(st.errors || {});
   $('fresh').textContent = live
-    ? `${age != null ? `refreshed ${age}s ago` : 'loading…'}${st.latencyMs != null ? ` · Lightning p50 ${st.latencyMs} ms` : ''}${errs.length ? ` · ⚠ ${errs.join(', ')}` : ''}`
+    ? `${age != null ? `refreshed ${age}s ago` : 'loading…'}${errs.length ? ` · ⚠ ${errs.join(', ')}` : ''}`
     : 'simulated hub (same tables and columns as live)';
   $('simControls').hidden = live;
 }
@@ -73,28 +77,73 @@ function renderKpis(s) {
 }
 
 const R = 185;
-const MAXNM = 2600;
-// Log scale: spreads out the busy airspace near the hub while still fitting the transcons.
-const rScale = (nm) => (R * Math.log1p(Math.min(nm, MAXNM) / 40)) / Math.log1p(MAXNM / 40);
+// Radial scale per hub (see HUBS[...].radar): log1p(nm / k), clamped at maxNm.
+const rScale = (nm) => {
+  const { maxNm, k } = HUB.radar;
+  return (R * Math.log1p(Math.min(nm, maxNm) / k)) / Math.log1p(maxNm / k);
+};
 const xy = (bearing, nm) => [rScale(nm) * Math.sin((bearing * Math.PI) / 180), -rScale(nm) * Math.cos((bearing * Math.PI) / 180)];
+const project = (pos) => xy(bearingDeg(AIRPORTS[HUB.code], pos), distanceNm(AIRPORTS[HUB.code], pos));
 
 function radarBase() {
-  const hub = AIRPORTS.SFO;
-  let g = '';
-  for (const nm of [100, 500, 1000, 2000]) {
+  const hub = AIRPORTS[HUB.code];
+  const spokes = Object.keys(HUB.spokes).map((code) => ({ code, d: distanceNm(hub, AIRPORTS[code]), xy: project(AIRPORTS[code]) }));
+  const rings = (HUB.land || []).map((ring) => ring.map(project));
+  // View: the full scope, or (fit) the box around the land and airports inside the scope.
+  let view = [-200, -200, 400, 400];
+  if (HUB.radar.fit) {
+    const pts = [[0, 0], ...spokes.map((s) => s.xy), ...rings.flat()].filter(([x, y]) => Math.hypot(x, y) <= R);
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    const pad = 16;
+    view = [Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) - Math.min(...xs) + 2 * pad, Math.max(...ys) - Math.min(...ys) + 2 * pad];
+  }
+  const inView = ([x, y], m = 6) => x > view[0] + m && x < view[0] + view[2] - m && y > view[1] + m && y < view[1] + view[3] - m;
+  let g = `<defs><clipPath id="scope"><circle r="${R + 2}"/></clipPath></defs>`;
+  // Coastlines first, so rings, airports and aircraft draw on top.
+  const land = rings.map((ring) => `M${ring.map((p) => p.map((v) => v.toFixed(1)).join(',')).join('L')}Z`).join('');
+  if (land) g += `<path class="land" clip-path="url(#scope)" d="${land}"/>`;
+  for (const nm of HUB.radar.rings) {
     const r = rScale(nm);
-    // Labels sit on the south-west diagonal (open Pacific): no spoke airports there to collide with.
-    const d = r * Math.SQRT1_2;
-    g += `<circle class="ring" r="${r.toFixed(1)}"/><text class="ring-label" x="${(-d - 2).toFixed(1)}" y="${(d + 9).toFixed(1)}" text-anchor="end">${nm} nm</text>`;
+    g += `<circle class="ring" r="${r.toFixed(1)}"/>`;
+    // Ring label in open water: south-west first (open ocean at SFO and CGK), else the next visible spot.
+    for (const deg of [225, 205, 245, 185, 265, 160]) {
+      const a = (deg * Math.PI) / 180;
+      const at = [r * Math.sin(a), -r * Math.cos(a)];
+      // The label runs ~40 units left of its anchor (text-anchor end): keep all of it in view.
+      if (!inView(at, 14) || at[0] - 42 < view[0]) continue;
+      g += `<text class="ring-label" x="${(at[0] - 2).toFixed(1)}" y="${(at[1] + 9).toFixed(1)}" text-anchor="end">${nm} nm</text>`;
+      break;
+    }
   }
-  for (const [code, pos] of Object.entries(AIRPORTS)) {
-    if (code === 'SFO') continue;
-    const [x, y] = xy(bearingDeg(hub, pos), distanceNm(hub, pos));
-    g += `<text class="spoke" x="${x.toFixed(1)}" y="${y.toFixed(1)}" text-anchor="middle">${code}</text>`;
+  // Spoke airports: a dot at the airport, the code above it, nudged down when two labels collide.
+  const placed = [];
+  for (const s of spokes.sort((a, b) => a.d - b.d)) {
+    const [x, y] = s.xy;
+    let ly = y - 5;
+    while (placed.some(([px, py]) => Math.abs(px - x) < 20 && Math.abs(py - ly) < 10)) ly += 10;
+    placed.push([x, ly]);
+    g += `<circle class="airport" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="1.8"/><text class="spoke" x="${x.toFixed(1)}" y="${ly.toFixed(1)}" text-anchor="middle">${s.code}</text>`;
   }
-  return `${g}<circle class="hub" r="4"/><text class="spoke" y="14" text-anchor="middle" fill="#38d3f2">SFO</text>`;
+  g += `<circle class="hub" r="4"/><text class="spoke hub-label" y="14" text-anchor="middle">${HUB.code}</text>`;
+  return { svg: g, viewBox: view.map((v) => v.toFixed(1)).join(' '), aspect: `${view[2].toFixed(1)} / ${view[3].toFixed(1)}` };
 }
-const RADAR_BASE = radarBase();
+let RADAR_BASE = radarBase();
+const applyRadarView = () => {
+  $('radar').setAttribute('viewBox', RADAR_BASE.viewBox);
+  $('radar').style.aspectRatio = RADAR_BASE.aspect;
+};
+
+/** Switch radar, titles and clock to the hub the server reports. */
+function useHub(code) {
+  if (!code || code === HUB.code) return;
+  HUB = hubProfile(code);
+  RADAR_BASE = radarBase();
+  applyRadarView();
+  document.title = `Connection Guardian · ${HUB.code} Hold-or-Go`;
+  $('sub').textContent = `${HUB.code} hub · Hold-or-Go Streaming Agent on Confluent Intelligence`;
+  $('radar').setAttribute('aria-label', `Flights around ${HUB.code}`);
+}
 
 function renderRadar(radar) {
   let planes = '';
@@ -102,7 +151,7 @@ function renderRadar(radar) {
   for (const f of radar) {
     const [x, y] = xy(f.bearingFromHub, f.distanceFromHubNm);
     const cls = f.stage === 'HOLDING' ? 'hold' : f.inbound ? 'in' : 'out';
-    const title = `${f.flight} ${f.origin || ''}→${f.destination || ''} · ${f.stage} · ${f.distanceFromHubNm} nm from SFO${f.holdEndsAt ? ` · hold ends ${hhmm(f.holdEndsAt)}` : ''}`;
+    const title = `${f.flight} ${f.origin || ''}→${f.destination || ''} · ${f.stage} · ${f.distanceFromHubNm} nm from ${HUB.code}${f.holdEndsAt ? ` · hold ends ${hhmm(f.holdEndsAt)}` : ''}`;
     if (cls === 'hold') {
       holding.push(f);
       planes += `<circle class="hold-ring" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6"/>`;
@@ -110,7 +159,7 @@ function renderRadar(radar) {
     }
     planes += `<circle class="plane ${cls}" cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${cls === 'hold' ? 4 : 3}"><title>${esc(title)}</title></circle>`;
   }
-  $('radar').innerHTML = RADAR_BASE + planes;
+  $('radar').innerHTML = RADAR_BASE.svg + planes;
   $('radarNote').textContent = `${radar.length} airborne · flight_telemetry`;
   $('holdingList').innerHTML = holding
     .sort((a, b) => String(a.holdEndsAt).localeCompare(String(b.holdEndsAt)))
@@ -169,7 +218,7 @@ function card(c, policy) {
   const stale = c.decisionStale ? `<span class="tag hold" title="The agent saw ${d.paxAtRiskSeen} pax; ${c.paxAtRisk} now at risk">re-assessing</span>` : '';
   return `<article class="card ${kind}">
     <div class="card-head">
-      <div class="flight">${esc(flightNo(c.outboundFlightId))}<span class="arrow">SFO →</span>${esc(c.destination)} <span class="tag">${esc(String(c.status).toLowerCase())}</span></div>
+      <div class="flight">${esc(flightNo(c.outboundFlightId))}<span class="arrow">${esc(HUB.code)} →</span>${esc(c.destination)} <span class="tag">${esc(String(c.status).toLowerCase())}</span></div>
       <div class="when">STD ${hhmm(c.std)} · ${when}<br><span class="num">${c.paxAtRisk} connecting pax at risk</span></div>
     </div>
     <div class="banks">${c.banks.map((x) => bankRow(x, policy, b.maxHoldMinutes)).join('')}</div>

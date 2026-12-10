@@ -25,9 +25,9 @@ function makeSource() {
       cfg.transport === 'mcp'
         ? new RtceMcpClient({ endpoint: cfg.mcpEndpoint, apiKey: cfg.apiKey, apiSecret: cfg.apiSecret })
         : new LightningQueryApi({ endpoint: cfg.queryEndpoint, environmentId: cfg.environmentId, clusterId: cfg.clusterId, apiKey: cfg.apiKey, apiSecret: cfg.apiSecret });
-    return new LiveSource(client, { refreshMs: cfg.refreshMs });
+    return new LiveSource(client, { refreshMs: cfg.refreshMs, hub: cfg.hub });
   }
-  return new SimSource({ speed: cfg.simSpeed });
+  return new SimSource({ speed: cfg.simSpeed, hub: cfg.hub });
 }
 
 const source = makeSource();
@@ -86,6 +86,7 @@ function stateBody() {
   const view = source.view(actions);
   return {
     mode: source.mode(),
+    hub: source.hub || cfg.hub,
     transport: cfg.mode === 'live' ? cfg.transport : 'simulator',
     now: new Date(source.now ? source.now() : Date.now()).toISOString(),
     status: source.status,

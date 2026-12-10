@@ -83,7 +83,7 @@ test('connection_banks rows group by outbound flight', () => {
 });
 
 test('live mode end to end against a fake Lightning Query API backed by the simulator', async () => {
-  const sim = new HubSim({ startMs: Date.now(), seed: 11 });
+  const sim = new HubSim({ startMs: Date.parse('2026-12-10T10:40:00Z'), seed: 11 });
   sim.tick();
   await new Promise((r) => setTimeout(r, 4200));
   sim.tick();
@@ -153,4 +153,70 @@ test('teardown removes exactly what deploy creates and never the source topics',
   const all = sqlFiles.flatMap((f) => splitSql(readFileSync(join(ROOT, 'flink', f), 'utf8')));
   const created = all.map((s) => s.match(/^CREATE\s+(TABLE|VIEW|AGENT|TOOL|CONNECTION|MODEL)\s+(?:IF\s+NOT\s+EXISTS\s+)?`?(\w+)/i)).filter(Boolean).map((m) => `${m[1].toUpperCase()} ${m[2]}`);
   assert.deepEqual([...created].sort(), DROPS.map(([k, n]) => `${k} ${n}`).sort(), 'every created object is dropped, nothing more');
+});
+
+test('feeder: column specs come from the seed DDL, only changes are resent, Avro wire format is exact', async () => {
+  const { HubSim } = await import('../app/shared/sim.mjs');
+  const { COLUMNS, FED, snapshot, diff, avroEncode, wireEncode, tsMicros } = await import('../scripts/feed.mjs');
+  for (const t of FED) assert.ok(COLUMNS[t]?.length > 3, `${t} columns parsed`);
+  const sim = new HubSim({ startMs: Date.parse('2026-12-10T10:40:00Z'), seed: 7 });
+  const sent = Object.fromEntries(FED.map((t) => [t, new Map()]));
+  const first = diff(snapshot(sim), sent, sim.now());
+  assert.deepEqual(Object.keys(first).sort(), [...FED].sort());
+  for (const [t, rows] of Object.entries(first)) for (const r of rows) sent[t].set(r.key, JSON.stringify(r));
+  // Telemetry carries a real-time as_of, so it is resent each batch; the rest only on change.
+  assert.deepEqual(Object.keys(diff(snapshot(sim), sent, sim.now())).filter((t) => t !== 'flight_telemetry'), [], 'unchanged tables are not resent');
+  const gone = [...sent.flight_telemetry.entries()].find(([, j]) => JSON.parse(j).stage === 'CRUISING')[0];
+  const landed = diff({ ...snapshot(sim), flight_telemetry: snapshot(sim).flight_telemetry.filter((r) => r.key !== gone) }, sent, sim.now());
+  assert.equal(landed.flight_telemetry.find((r) => r.key === gone)?.stage, 'LANDED', 'aircraft leaving telemetry gets a LANDED row');
+
+  // Same shape Flink registers: nullable unions, local-timestamp-micros.
+  const schema = { type: 'record', name: 'r', fields: [
+    { name: 'a', type: ['null', 'string'] },
+    { name: 't', type: ['null', { type: 'long', logicalType: 'local-timestamp-micros' }] },
+    { name: 'n', type: ['null', 'int'] },
+    { name: 'd', type: ['null', 'double'] },
+    { name: 'z', type: ['null', 'string'] },
+  ] };
+  const body = avroEncode(schema, { a: 'hi', t: '1970-01-01 00:00:00.000001', n: -1, d: 1.5, z: null });
+  assert.deepEqual([...body], [2, 4, 104, 105, 2, 2, 2, 1, 2, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f, 0]);
+  assert.deepEqual([...wireEncode(100002, schema, {}).subarray(0, 5)], [0, 0, 1, 0x86, 0xa2]);
+  assert.equal(tsMicros('2026-12-10 11:29:30.000000'), BigInt(Date.parse('2026-12-10T11:29:30Z')) * 1000n);
+  // Every fed row encodes against a schema built from the DDL columns.
+  for (const t of FED) {
+    const s = { type: 'record', name: t, fields: COLUMNS[t].filter(([c]) => c !== 'key').map(([c, ty]) => ({ name: c, type: ['null', ty.startsWith('TIMESTAMP') ? { type: 'long', logicalType: 'local-timestamp-micros' } : ty.startsWith('INT') ? 'int' : ty.startsWith('DOUBLE') ? 'double' : 'string'] })) };
+    for (const r of first[t]) assert.ok(avroEncode(s, r).length > 0);
+  }
+});
+
+test('.env parsing: an empty value followed by a comment stays empty', async () => {
+  const { loadDotEnv } = await import('../app/server/config.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const f = join(mkdtempSync(join(tmpdir(), 'cg-env-')), '.env');
+  writeFileSync(f, "A=       # optional comment\nB=value   # note\nC='quoted # kept'\nD=x#y\n");
+  assert.deepEqual(loadDotEnv(f), { A: '', B: 'value', C: 'quoted # kept', D: 'x#y' });
+});
+
+test('CGK hub: Indonesian spokes, WIB passenger times, radar and decisions around Soekarno-Hatta', async () => {
+  const { HubSim } = await import('../app/shared/sim.mjs');
+  const { buildHubView, HUBS, AIRPORTS } = await import('../app/shared/hub.mjs');
+  const { LAND } = await import('../app/shared/maps.mjs');
+  const sim = new HubSim({ hub: 'CGK', seed: 42, startMs: Date.parse('2026-12-10T13:20:00Z') });
+  sim.tick();
+  const t = sim.tables();
+  const spokes = new Set(Object.keys(HUBS.CGK.spokes));
+  for (const f of t.flight_status) {
+    assert.ok((f.origin === 'CGK' && spokes.has(f.destination)) || (f.destination === 'CGK' && spokes.has(f.origin)), `${f.key} ${f.origin}->${f.destination}`);
+  }
+  for (const code of spokes) assert.ok(AIRPORTS[code], `${code} has coordinates`);
+  assert.deepEqual(t.hotel_inventory.map((h) => h.key), HUBS.CGK.hotels.map((h) => h.name));
+  const view = buildHubView({ ...t, passenger_state: t.passenger_state.filter((p) => p.risk === 'HIGH') }, { nowMs: sim.now(), hub: 'CGK' });
+  assert.ok(view.radar.length > 5, 'aircraft around CGK');
+  assert.ok(view.radar.some((r) => r.stage === 'HOLDING' && r.inbound), 'the opening thunderstorm puts CGK arrivals in holding');
+  assert.ok(view.radar.every((r) => r.distanceFromHubNm < 2200), 'radar distances are measured from CGK');
+  assert.ok(view.candidates.length > 0, 'at-risk connection banks at CGK');
+  const msg = t.hold_decisions.map((d) => d.passenger_message_reaccommodated).find((m) => / at \d\d:\d\d /.test(m || ''));
+  if (msg) assert.match(msg, / at \d\d:\d\d WIB/, 'passengers get local (WIB) times');
+  assert.ok(LAND.CGK.length >= 10 && LAND.CGK.every((ring) => ring.length >= 4), 'coastlines for the radar');
 });
