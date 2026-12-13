@@ -280,27 +280,31 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .status #fresh { flex-basis: 100%; text-align: right; order: 5; }
 }
 
-/* Section bar: phones only. */
-.m-nav { display: none; }
+/* Section bar and back-to-top arrow: phones only. */
+.m-nav, .to-top { display: none; }
 
-/* Phone: one column. A compact header scrolls away; the section bar under it stays. */
+/* Phone: one column. The title row and the section bar stay on screen; only the simulator row
+   between them (mode, Inject ATC hold, speed) scrolls away. */
 @media (max-width: 760px) {
-  /* Header in two short rows: logo, title and hub; then mode, simulator controls. The clock moves
-     to the section bar, the data source line and the tagline are dropped. */
-  .top { position: static; flex-direction: column; align-items: stretch; gap: 8px; padding: 10px 12px 8px; background: #0d1428; }
-  .brand { gap: 9px; }
+  /* The header box dissolves so its two rows can behave differently: the title row sticks to the
+     top of the page, the simulator row scrolls with it. The clock moves to the section bar, the
+     data source line and the tagline are dropped. */
+  .top { display: contents; }
+  .brand {
+    position: sticky; top: 0; z-index: 7; gap: 9px; padding: 9px 12px 8px; background: #0d1428;
+  }
   .logo { width: 26px; height: 26px; }
   .brand h1 { font-size: 16px; white-space: nowrap; }
   .title-row { gap: 4px 8px; } /* the hub chip drops under the title on the narrowest phones */
   #sub, .status #fresh, .status .clock, .speed-label { display: none; }
-  .status { justify-content: flex-start; flex-wrap: nowrap; gap: 8px; }
+  .status { justify-content: flex-start; flex-wrap: nowrap; gap: 8px; padding: 0 12px 9px; background: #0d1428; }
   .badge { padding: 4px 9px; font-size: 11.5px; flex: none; }
   .sim-controls { flex: 1; min-width: 0; gap: 8px; }
   .sim-controls .btn { flex: 1; min-width: 0; padding: 6px 8px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .speed select { padding: 5px 6px; font-size: 13px; }
 
   .m-nav {
-    display: flex; align-items: center; gap: 8px; position: sticky; top: 0; z-index: 6;
+    display: flex; align-items: center; gap: 8px; position: sticky; top: var(--m-brand-h, 44px); z-index: 6;
     padding: 7px 0 7px 12px; border-bottom: 1px solid var(--line);
     background: rgba(10, 15, 28, .9); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
   }
@@ -321,8 +325,16 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .m-chips a.on .n { color: #0b3a47; }
   .m-chips a.alert::after { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--amber); }
   .m-clock { flex: none; padding: 0 12px 0 10px; border-left: 1px solid var(--line); font-size: 12px; font-weight: 650; font-variant-numeric: tabular-nums; color: #c9d3ea; }
-  /* Jumping to a section stops below the sticky bar. */
-  .panel, .kpis { scroll-margin-top: 58px; }
+  /* Jumping to a section stops below the title row and the section bar. */
+  .panel, .kpis { scroll-margin-top: calc(var(--m-brand-h, 44px) + 58px); }
+  /* Back to the top, simulator controls included: shown once the page is scrolled down. */
+  .to-top {
+    display: grid; place-items: center; position: fixed; right: 14px; bottom: calc(16px + env(safe-area-inset-bottom)); z-index: 6;
+    width: 42px; height: 42px; padding: 0; border-radius: 50%; border: 1px solid #2c3d60; background: rgba(22, 34, 56, .92);
+    color: var(--cyan); box-shadow: 0 6px 18px rgba(0, 0, 0, .45); cursor: pointer;
+    -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+  }
+  .to-top svg { width: 18px; height: 18px; }
 
   .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding: 10px 12px 0; }
   .kpi { padding: 8px 11px; }

@@ -730,6 +730,20 @@ function setActiveChip(id) {
     bar.scrollTo({ left: chip.offsetLeft - 12, behavior: 'smooth' });
   }
 }
+// The sticky section bar sits right under the sticky title row, however tall that row wraps.
+const brandRow = document.querySelector('.brand');
+new ResizeObserver(() => document.documentElement.style.setProperty('--m-brand-h', `${brandRow.offsetHeight}px`)).observe(brandRow);
+
+// Back-to-top arrow: once the page is scrolled past the first screen.
+function updateToTop() {
+  $('toTop').hidden = !STACKED.matches || scrollY < innerHeight * 0.8;
+}
+addEventListener('scroll', updateToTop, { passive: true });
+STACKED.addEventListener('change', updateToTop);
+$('toTop').addEventListener('click', () => {
+  scrollTo({ top: 0, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+});
+
 // The active section is the first one whose top part is on screen below the bar.
 const visible = new Set();
 const sectionObserver = new IntersectionObserver(
@@ -742,6 +756,6 @@ const sectionObserver = new IntersectionObserver(
     const first = chips.map((c) => c.dataset.sec).filter((id) => visible.has(id)).sort((a, b) => $(a).getBoundingClientRect().top - $(b).getBoundingClientRect().top)[0];
     if (first) setActiveChip(first);
   },
-  { rootMargin: '-60px 0px -60% 0px' },
+  { rootMargin: '-110px 0px -55% 0px' },
 );
 for (const c of chips) sectionObserver.observe($(c.dataset.sec));
