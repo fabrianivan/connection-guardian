@@ -1,4 +1,4 @@
-import { AIRPORTS, HUBS, bearingDeg, distanceNm, hubProfile } from '/shared/hub.mjs';
+import { AIRPORTS, HUBS, bearingDeg, distanceNm, hubProfile, passengerOutcome, POLICY } from '/shared/hub.mjs';
 
 // The static build (Vercel) has no server: it marks index.html with the hub to show and runs the
 // simulator in the browser behind the same /api/* calls. With a server, every call names the hub
@@ -66,11 +66,14 @@ async function refresh() {
   inflight = true;
   const gen = generation;
   try {
-    const res = await api('/api/state');
+    const q = whatIfQuery();
+    const [res, auditRes] = await Promise.all([api(`/api/state${q}`), api('/api/audit')]);
     const s = await res.json();
+    const a = auditRes.ok ? await auditRes.json() : { entries: [] };
     if (gen !== generation) return;
     state = s;
     render(state);
+    renderAudit(a.entries || []);
   } catch (e) {
     $('mode').textContent = 'server unreachable';
     $('mode').className = 'badge';
@@ -101,6 +104,7 @@ function renderHeader(s) {
       ? 'The hub simulator runs in your browser: no server and no Confluent credentials'
       : 'No Confluent credentials configured: the server runs the hub simulator';
   $('clock').textContent = `${local(Date.parse(s.now)).slice(11, 19)} ${HUB.tz.label}`;
+  $('mClock').textContent = `${local(Date.parse(s.now)).slice(11, 16)} ${HUB.tz.label}`;
   const st = s.status || {};
   const age = st.lastRefresh ? Math.max(0, Math.round((Date.now() - Date.parse(st.lastRefresh)) / 1000)) : null;
   const errs = Object.keys(st.errors || {});
@@ -304,6 +308,36 @@ function guardLine(c) {
   return `<span class="muted">${esc(g.reasons?.[0] || '')}</span>`;
 }
 
+// Net benefit of each hold length the cost model considered: bar height is the size of the
+// gain (green) or loss (red), the chosen hold outlined, partial (sprint) holds striped.
+function optionsChart(b) {
+  const opts = (b.options || []).filter((o) => o.holdMinutes > 0);
+  if (!opts.length) return '';
+  const max = Math.max(1, ...opts.map((o) => Math.abs(o.net)));
+  const bars = opts
+    .map((o) => {
+      const h = Math.max(2, (Math.abs(o.net) / max) * 28);
+      const chosen = b.decision === 'HOLD' && o.holdMinutes === b.holdMinutes;
+      const cls = `${o.net >= 0 ? 'pos' : 'neg'}${o.partial ? ' partial' : ''}${chosen ? ' chosen' : ''}`;
+      const bd = o.holdCostBreakdown || {};
+      const tip = `${o.holdMinutes} min${o.partial ? ` (partial: ${o.paxSprinting} pax sprint)` : ''} · protects ${o.paxProtected} · hold cost ${money(o.holdCost)}${bd.knockOn ? ` incl. knock-on ${money(bd.knockOn)}` : ''}${bd.crew ? ` + crew swap ${money(bd.crew)}` : ''} · net ${money(o.net)}`;
+      return `<span class="opt" title="${esc(tip)}"><span class="bar ${cls}" style="height:${h.toFixed(0)}px"></span><span class="lbl">${o.holdMinutes}′</span></span>`;
+    })
+    .join('');
+  return `<div class="options"><span class="muted small">net by hold length</span><div class="opt-bars">${bars}</div></div>`;
+}
+
+function costNotes(c) {
+  const b = c.baseline || {};
+  const notes = [];
+  if (b.partialHold) notes.push(`<span class="tag hold" title="A short hold plus a fast-track escort: about half of the ${b.paxSprinting} sprinting passengers make it">partial hold · ${b.paxSprinting} sprint</span>`);
+  const bd = b.holdCostBreakdown || {};
+  if (bd.knockOn) notes.push(`<span class="tag" title="Hold minutes beyond the ${c.turnBufferMin} min turnaround buffer delay the next rotation">knock-on ${money(bd.knockOn)}</span>`);
+  if (bd.crew) notes.push('<span class="tag bad" title="The hold runs past the crew\'s duty slack">crew swap</span>');
+  if (c.turnBufferMin != null) notes.push(`<span class="muted small">turn buffer ${c.turnBufferMin} min</span>`);
+  return notes.length ? `<div class="cost-notes">${notes.join(' ')}</div>` : '';
+}
+
 const kindOf = (c) => (!c.decision ? 'pending' : String(c.decision.decision).toUpperCase() === 'HOLD' ? 'hold' : 'go');
 
 // Decision queue view: which filter is on and which cards are open. Kept across the 2 s re-renders.
@@ -367,6 +401,7 @@ function card(c, policy) {
     <div class="card-body">
       <div class="banks">${c.banks.map((x) => bankRow(x, policy, b.maxHoldMinutes)).join('')}</div>
       <div class="decision">${verdict}<div>${metrics}<div class="guard">${guardLine(c)} ${source} ${stale}</div></div></div>
+      <div class="model-row">${optionsChart(b)}${costNotes(c)}</div>
       <div class="actions">${trace}
         <button class="btn small ghost" data-override="${esc(id)}" ${!d || acted ? 'disabled' : ''}>Override</button>
         <button class="btn small primary" data-approve="${esc(id)}" ${!d || acted ? 'disabled' : ''}>${kind === 'hold' ? 'Approve hold' : 'Approve plan'}</button>
@@ -382,8 +417,14 @@ function renderQueue(s) {
     banner.hidden = false;
     banner.innerHTML = 'The <b>hold_or_go_agent</b> pipeline is not deployed yet (no <span class="mono">hold_decisions</span> Lightning Table). Showing at-risk banks and the cost-model baseline. Run <span class="mono">npm run deploy</span>.';
   } else banner.hidden = true;
+  const wb = $('whatIfBanner');
+  wb.hidden = !s.whatIf;
+  if (s.whatIf) wb.innerHTML = `What-if active: the cost model uses ${esc(whatIfSummary())}. <button type="button" class="btn small ghost" data-whatif-reset="1">Reset</button>`;
   const cands = s.candidates || [];
   $('queueNote').textContent = `${cands.length} outbound flights at risk · soonest first`;
+  $('mNavQueue').textContent = cands.length || '';
+  // Amber dot on the phone's Queue chip while decisions wait for review.
+  document.querySelector('[data-sec="queuePanel"]').classList.toggle('alert', cands.some((c) => c.guardrail?.verdict === 'REVIEW'));
   $('queueFilters').innerHTML = FILTERS.map(
     ([key, label, match]) =>
       `<button type="button" class="seg${queueView.filter === key ? ' on' : ''}" data-filter="${key}" aria-pressed="${queueView.filter === key}">${label} <span class="n">${cands.filter(match).length}</span></button>`,
@@ -441,6 +482,7 @@ document.addEventListener('click', async (e) => {
   const t = e.target.closest('button');
   if (!t) return;
   if (t.dataset.trace) return openTrace(t.dataset.trace);
+  if (t.dataset.whatifReset) return resetWhatIf();
   if (t.dataset.filter) {
     queueView.filter = t.dataset.filter;
     if (state) renderQueue(state);
@@ -470,7 +512,7 @@ document.addEventListener('click', async (e) => {
     if (note === null) return;
   }
   t.disabled = true;
-  await api('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flight, action: approve ? 'APPROVE' : 'OVERRIDE', note }) });
+  await api('/api/action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ flight, action: approve ? 'APPROVE' : 'OVERRIDE', note, whatIf: Object.keys(whatIf).length ? whatIf : null }) });
   refresh();
 });
 
@@ -508,12 +550,20 @@ $('traceClose').addEventListener('click', () => $('traceDialog').close());
 function passengerMessage(p, d, outcome) {
   if (outcome?.message) return { text: outcome.message, kind: outcome.outcome };
   if (!p) return null;
-  const need = 30 - Number(p.connection_minutes);
   if (p.risk !== 'HIGH') return { text: `Your connection to ${flightNo(p.connecting_flight_id)} looks fine (${p.connection_minutes} min).`, kind: 'OK' };
-  if (need <= 0) return { text: `Your connection to ${flightNo(p.connecting_flight_id)} is tight. An agent will meet you at the aircraft door and take you to your gate.`, kind: 'PROTECTED_WITH_ASSIST' };
-  if (!d) return { text: 'We are reviewing your connection now. You will hear from us before you land.', kind: 'PENDING' };
-  if (d.decision === 'HOLD' && need <= Number(d.hold_minutes)) return { text: d.passenger_message_protected, kind: 'PROTECTED_BY_HOLD' };
-  return { text: d.passenger_message_reaccommodated, kind: 'REACCOMMODATE' };
+  // The agent decides with the default policy, so passengers are told what that policy means
+  // whatever the controller's what-if.
+  const policy = state?.defaultPolicy || POLICY;
+  const kind = passengerOutcome(policy.minConnectMinutes - Number(p.connection_minutes), d, policy);
+  const flight = flightNo(p.connecting_flight_id);
+  if (kind === 'PROTECTED_WITH_ASSIST') return { text: `Your connection to ${flight} is tight. An agent will meet you at the aircraft door and take you to your gate.`, kind };
+  if (kind === 'PENDING') return { text: 'We are reviewing your connection now. You will hear from us before you land.', kind };
+  if (kind === 'PROTECTED_BY_HOLD') return { text: d.passenger_message_protected, kind };
+  if (kind === 'FAST_TRACK') {
+    const alt = d.alternative_flight_id ? flightNo(d.alternative_flight_id) : 'the next flight';
+    return { text: `${flight} is being held ${d.hold_minutes} min, but your connection is still very tight. A fast-track agent will meet you at the aircraft door. If you miss it, a seat on ${alt} is kept for you.`, kind };
+  }
+  return { text: d.passenger_message_reaccommodated, kind };
 }
 
 $('paxForm').addEventListener('submit', async (e) => {
@@ -533,7 +583,7 @@ $('paxForm').addEventListener('submit', async (e) => {
   $('paxResult').innerHTML = `<div class="pax-card">
     <div><b>${esc(p.key)}</b> · ${esc(flightNo(p.inbound_flight_id))} → ${esc(flightNo(p.connecting_flight_id))} (${esc(p.final_destination)})</div>
     <div class="muted small">connection ${esc(p.connection_minutes)} min · risk ${esc(p.risk)} · seat ${esc(p.connecting_seat || '–')} · ${ms} ms round trip</div>
-    ${m ? `<div class="sms ${m.kind === 'REACCOMMODATE' || m.kind === 'PENDING' ? 'warn' : ''}">${esc(m.text)}</div>` : ''}
+    ${m ? `<div class="sms ${['REACCOMMODATE', 'PENDING', 'FAST_TRACK'].includes(m.kind) ? 'warn' : ''}">${esc(m.text)}</div>` : ''}
   </div>`;
 });
 
@@ -554,3 +604,144 @@ refresh();
 setInterval(refresh, 2000);
 setTimeout(loadSamples, 1500);
 setInterval(loadSamples, 30000);
+
+// --- what-if --------------------------------------------------------------------------
+// Overrides of the cost model's assumptions, sent with every /api/state as ?whatif=<json>.
+// Stateless on the server, so one controller's what-if never changes another's view.
+const SLIDERS = [
+  ['holdCostPerMinute', 'Hold cost', 50, 400, 10, (v) => `$${v}/min`],
+  ['maxHoldMinutes', 'Hold cap', 10, 60, 5, (v) => `${v} min`],
+  ['churnCost', 'Churn per pax', 0, 400, 10, (v) => `$${v}`],
+  ['knockOnCostPerMinute', 'Knock-on', 0, 300, 10, (v) => `$${v}/min`],
+  ['sprintSuccessRate', 'Sprint success', 0, 1, 0.1, (v) => `${Math.round(v * 100)}%`],
+];
+const whatIf = {};
+let defaults = null;
+
+function whatIfQuery() {
+  return Object.keys(whatIf).length ? `?whatif=${encodeURIComponent(JSON.stringify(whatIf))}` : '';
+}
+function whatIfSummary() {
+  return SLIDERS.filter(([k]) => k in whatIf).map(([k, label, , , , fmt]) => `${label.toLowerCase()} ${fmt(whatIf[k])}`).join(', ');
+}
+function buildSliders(policy) {
+  defaults = policy;
+  $('whatIfSliders').innerHTML = SLIDERS.map(([k, label, min, max, step, fmt]) => {
+    const v = whatIf[k] ?? policy[k];
+    return `<label class="slider"><span>${esc(label)}</span><input type="range" data-key="${k}" min="${min}" max="${max}" step="${step}" value="${v}" /><b data-out="${k}">${fmt(v)}</b></label>`;
+  }).join('');
+}
+$('whatIfSliders').addEventListener('input', (e) => {
+  const k = e.target.dataset.key;
+  if (!k) return;
+  const [, , , , , fmt] = SLIDERS.find(([key]) => key === k);
+  const v = Number(e.target.value);
+  if (defaults && v === defaults[k]) delete whatIf[k];
+  else whatIf[k] = v;
+  document.querySelector(`[data-out="${k}"]`).textContent = fmt(v);
+  e.target.classList.toggle('changed', k in whatIf);
+  $('whatIfReset').disabled = !Object.keys(whatIf).length;
+});
+$('whatIfSliders').addEventListener('change', () => refresh());
+function resetWhatIf() {
+  for (const k of Object.keys(whatIf)) delete whatIf[k];
+  if (defaults) buildSliders(defaults);
+  $('whatIfReset').disabled = true;
+  refresh();
+}
+$('whatIfReset').addEventListener('click', resetWhatIf);
+// Build the sliders from the policy the first state reports.
+const sliderInit = setInterval(() => {
+  if (state?.defaultPolicy || state?.policy) {
+    buildSliders(state.defaultPolicy || state.policy);
+    clearInterval(sliderInit);
+  }
+}, 200);
+
+// --- decision audit log ---------------------------------------------------------------
+let auditEntries = [];
+const AUDIT_COLS = ['at', 'outbound_flight_id', 'action', 'note', 'decision', 'hold_minutes', 'model_decision', 'model_hold_minutes', 'agent_net_benefit', 'model_net_benefit', 'guardrail', 'guardrail_reasons', 'pax_at_risk', 'minutes_to_departure', 'what_if', 'request_id', 'decided_by', 'published'];
+
+function renderAudit(entries) {
+  auditEntries = entries;
+  $('mNavLog').textContent = entries.length || '';
+  $('auditCsv').disabled = !entries.length;
+  if (!entries.length) {
+    $('auditStats').textContent = 'No approvals or overrides yet.';
+    $('auditList').innerHTML = '';
+    return;
+  }
+  const approved = entries.filter((e) => e.action === 'APPROVE').length;
+  const agreed = entries.filter((e) => e.guardrail === 'AGREES').length;
+  const reviewedApproved = entries.filter((e) => e.action === 'APPROVE' && e.guardrail === 'REVIEW').length;
+  $('auditStats').innerHTML = `<b>${entries.length}</b> decision${entries.length === 1 ? '' : 's'} · ${approved} approved · ${entries.length - approved} overridden · agent matched the cost model on <b>${Math.round((agreed / entries.length) * 100)}%</b>${reviewedApproved ? ` · ${reviewedApproved} approved despite review` : ''}`;
+  $('auditList').innerHTML = entries
+    .slice(0, 8)
+    .map((e) => {
+      const what = e.decision === 'HOLD' ? `hold ${e.hold_minutes}′` : e.decision ? 'go' : '–';
+      const model = e.model_decision === 'HOLD' ? `hold ${e.model_hold_minutes}′` : e.model_decision ? 'go' : '–';
+      return `<li><span class="t">${hhmm(e.at)}</span><span class="k-action">${e.action === 'APPROVE' ? '✓' : '✋'} ${esc(flightNo(e.outbound_flight_id))} · agent ${esc(what)} · model ${esc(model)}${e.note ? ` · “${esc(e.note)}”` : ''}</span></li>`;
+    })
+    .join('');
+}
+
+function toCsv(rows) {
+  const cell = (v) => {
+    if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '';
+    const s = v == null ? '' : String(v);
+    // Text that a spreadsheet would run as a formula gets a leading quote; numbers stay numbers.
+    const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+  return [AUDIT_COLS.join(','), ...rows.map((r) => AUDIT_COLS.map((k) => cell(r[k])).join(','))].join('\n');
+}
+
+$('auditCsv').addEventListener('click', () => {
+  const blob = new Blob([toCsv(auditEntries)], { type: 'text/csv' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `connection-guardian-${HUB.code}-decisions-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+// --- phone section bar ----------------------------------------------------------------
+// Chips jump to a section (stopping below the sticky bar, see scroll-margin-top); the chip of
+// the section in view is highlighted and kept visible in the bar.
+const chips = [...document.querySelectorAll('#mChips a')];
+$('mChips').addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-sec]');
+  if (!a) return;
+  e.preventDefault();
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $(a.dataset.sec).scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' });
+  setActiveChip(a.dataset.sec);
+});
+function setActiveChip(id) {
+  for (const c of chips) {
+    const on = c.dataset.sec === id;
+    c.classList.toggle('on', on);
+    if (on) c.setAttribute('aria-current', 'true');
+    else c.removeAttribute('aria-current');
+  }
+  const chip = chips.find((c) => c.dataset.sec === id);
+  const bar = $('mChips');
+  if (chip && (chip.offsetLeft < bar.scrollLeft || chip.offsetLeft + chip.offsetWidth > bar.scrollLeft + bar.clientWidth - 24)) {
+    bar.scrollTo({ left: chip.offsetLeft - 12, behavior: 'smooth' });
+  }
+}
+// The active section is the first one whose top part is on screen below the bar.
+const visible = new Set();
+const sectionObserver = new IntersectionObserver(
+  (entries) => {
+    if (!STACKED.matches) return;
+    for (const en of entries) {
+      if (en.isIntersecting) visible.add(en.target.id);
+      else visible.delete(en.target.id);
+    }
+    const first = chips.map((c) => c.dataset.sec).filter((id) => visible.has(id)).sort((a, b) => $(a).getBoundingClientRect().top - $(b).getBoundingClientRect().top)[0];
+    if (first) setActiveChip(first);
+  },
+  { rootMargin: '-60px 0px -60% 0px' },
+);
+for (const c of chips) sectionObserver.observe($(c.dataset.sec));

@@ -2,7 +2,7 @@
 // simulation mode, run in the browser. Answers the requests app.js makes with fetch-style Responses,
 // so the dashboard code is identical with and without a server.
 
-import { SimSource } from '/shared/sim-source.mjs';
+import { SimSource, actionRecord, parseWhatIf } from '/shared/sim-source.mjs';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -10,6 +10,7 @@ export function createLocalApi(hub) {
   const source = new SimSource({ hub });
   source.start();
   const actions = {};
+  const audit = [];
 
   async function api(input, init = {}) {
     const url = new URL(input, location.origin);
@@ -30,9 +31,10 @@ export function createLocalApi(hub) {
         now: new Date(source.now()).toISOString(),
         status: source.status,
         activity: [...source.activity].sort((a, b) => (a.ts < b.ts ? 1 : -1)).slice(0, 30),
-        ...source.view(actions),
+        ...source.view(actions, parseWhatIf(url.searchParams.get('whatif'))),
       });
     }
+    if (method === 'GET' && p === '/api/audit') return json({ hub: source.hub, entries: audit });
     if (method === 'GET' && p === '/api/passenger') {
       const pid = url.searchParams.get('id');
       return json(pid ? await source.passenger(pid) : { samples: await source.samplePassengers(6) });
@@ -42,22 +44,14 @@ export function createLocalApi(hub) {
       return json({ requestId: rid, events: rid ? await source.trace(rid) : [] });
     }
     if (method === 'POST' && p === '/api/action') {
-      const { flight, action, note = '' } = body;
+      const { flight, action, note = '', whatIf = null } = body;
       if (!flight || !['APPROVE', 'OVERRIDE'].includes(action)) return json({ error: 'flight and action (APPROVE|OVERRIDE) required' }, 400);
       const c = source.view(actions).candidates.find((x) => x.outboundFlightId === flight);
-      const record = {
-        outbound_flight_id: flight,
-        action,
-        note,
-        decision: c?.decision?.decision || null,
-        hold_minutes: c?.decision?.holdMinutes ?? null,
-        request_id: c?.decision?.requestId || null,
-        guardrail: c?.guardrail?.verdict || null,
-        decided_by: 'ops-controller',
-        at: new Date().toISOString(),
-      };
+      const record = actionRecord(c, { flight, action, note, whatIf, at: new Date(source.now ? source.now() : Date.now()).toISOString() });
       source.applyAction(flight, action, note);
       actions[flight] = { ...record, published: false, reason: 'simulation' };
+      audit.unshift(actions[flight]);
+      if (audit.length > 500) audit.length = 500;
       return json({ ok: true, ...actions[flight] });
     }
     if (method === 'POST' && p === '/api/sim/disrupt') return json({ held: source.disrupt() });

@@ -24,17 +24,32 @@
       <span id="clock" class="clock"></span>
       <div id="simControls" class="sim-controls" hidden>
         <button id="disrupt" class="btn warn" title="Put three arriving flights into a holding pattern">⛈ Inject ATC hold</button>
-        <label class="speed">Speed
-          <select id="speed"><option value="1">1×</option><option value="5">5×</option><option value="15">15×</option></select>
+        <label class="speed"><span class="speed-label">Speed</span>
+          <select id="speed" aria-label="Simulation speed"><option value="1">1×</option><option value="5">5×</option><option value="15">15×</option></select>
         </label>
       </div>
     </div>
   </header>
 
+  <!-- Phones: a sticky bar to jump between sections, with the hub clock. Hidden on wider screens. -->
+  <nav class="m-nav" id="mNav" aria-label="Dashboard sections">
+    <div class="m-chips" id="mChips">
+      <a href="#kpis" data-sec="kpis">Overview</a>
+      <a href="#queuePanel" data-sec="queuePanel">Queue <span class="n" id="mNavQueue"></span></a>
+      <a href="#radarPanel" data-sec="radarPanel">Radar</a>
+      <a href="#hotelsPanel" data-sec="hotelsPanel">Hotels</a>
+      <a href="#paxPanel" data-sec="paxPanel">Lookup</a>
+      <a href="#whatIfPanel" data-sec="whatIfPanel">What-if</a>
+      <a href="#auditPanel" data-sec="auditPanel">Log <span class="n" id="mNavLog"></span></a>
+      <a href="#activityPanel" data-sec="activityPanel">Activity</a>
+    </div>
+    <span class="m-clock" id="mClock"></span>
+  </nav>
+
   <section class="kpis" id="kpis" aria-label="Hub KPIs"></section>
 
   <main class="grid">
-    <section class="panel radar-panel">
+    <section class="panel radar-panel" id="radarPanel">
       <div class="panel-head"><h2>Approach radar</h2><span class="muted" id="radarNote">flight_telemetry</span></div>
       <svg id="radar" viewBox="-200 -200 400 400" role="img" aria-label="Flights around CGK"></svg>
       <ul class="legend">
@@ -43,7 +58,7 @@
       <div id="holdingList" class="holding-list"></div>
     </section>
 
-    <section class="panel queue-panel">
+    <section class="panel queue-panel" id="queuePanel">
       <div class="panel-head">
         <h2>Decision queue</h2>
         <span class="muted" id="queueNote">outbound flights at risk</span>
@@ -56,15 +71,16 @@
         <span><i class="sw ok"></i>escort only</span><span><i class="sw hold"></i>hold within cap</span><span><i class="sw over"></i>beyond cap</span><span><i class="tick"></i>hold cap</span>
       </div>
       <div id="pipelineBanner" class="banner" hidden></div>
+      <div id="whatIfBanner" class="banner whatif" hidden></div>
       <div id="queue" class="queue"></div>
     </section>
 
     <aside class="side">
-      <section class="panel">
+      <section class="panel" id="hotelsPanel">
         <div class="panel-head"><h2>Partner hotels</h2><span class="muted">hotel_inventory</span></div>
         <div id="hotels"></div>
       </section>
-      <section class="panel">
+      <section class="panel" id="paxPanel">
         <div class="panel-head"><h2>Passenger lookup</h2><span class="muted">point lookup</span></div>
         <form id="paxForm" class="pax-form">
           <input id="paxId" placeholder="Passenger id, e.g. P-1210-417-047" autocomplete="off" aria-label="Passenger id" />
@@ -73,7 +89,17 @@
         <div id="paxSamples" class="chips"></div>
         <div id="paxResult"></div>
       </section>
-      <section class="panel activity-panel">
+      <section class="panel" id="whatIfPanel">
+        <div class="panel-head"><h2>What-if</h2><button id="whatIfReset" class="btn small ghost" type="button" disabled>Reset</button></div>
+        <p class="muted small">Change the cost model's assumptions and watch the queue re-decide. The agent keeps its own policy, so cards it now disagrees with show <b>review</b>.</p>
+        <div id="whatIfSliders" class="sliders"></div>
+      </section>
+      <section class="panel" id="auditPanel">
+        <div class="panel-head"><h2>Decision log</h2><button id="auditCsv" class="btn small ghost" type="button" disabled>Download CSV</button></div>
+        <div id="auditStats" class="audit-stats muted small">No approvals or overrides yet.</div>
+        <ol id="auditList" class="activity audit"></ol>
+      </section>
+      <section class="panel activity-panel" id="activityPanel">
         <div class="panel-head"><h2>Activity</h2></div>
         <ol id="activity" class="activity"></ol>
       </section>

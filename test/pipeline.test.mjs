@@ -279,6 +279,25 @@ test('the browser API answers like the server in simulation mode', async () => {
     assert.equal(p.passenger?.key, samples[0]);
     assert.equal((await api('/api/action', { method: 'POST', body: '{}' })).status, 400);
     assert.equal((await api('/api/nope')).status, 404);
+
+    // What-if: per request, never stored; unknown keys dropped.
+    const wi = encodeURIComponent(JSON.stringify({ holdCostPerMinute: 90, bogus: 1 }));
+    const w = await (await api(`/api/state?whatif=${wi}`)).json();
+    assert.deepEqual(w.whatIf, { holdCostPerMinute: 90 });
+    assert.equal(w.policy.holdCostPerMinute, 90);
+    assert.equal(w.defaultPolicy.holdCostPerMinute, 170);
+    assert.equal((await (await api('/api/state')).json()).whatIf, null);
+
+    // Decision log: an approval is recorded with both verdicts and the controller's what-if.
+    assert.deepEqual((await (await api('/api/audit')).json()).entries, []);
+    const flight = s.candidates[0].outboundFlightId;
+    await api('/api/action', { method: 'POST', body: JSON.stringify({ flight, action: 'OVERRIDE', note: 'gate conflict', whatIf: { churnCost: 200 } }) });
+    const [entry] = (await (await api('/api/audit')).json()).entries;
+    assert.equal(entry.outbound_flight_id, flight);
+    assert.equal(entry.action, 'OVERRIDE');
+    assert.equal(entry.note, 'gate conflict');
+    assert.equal(entry.what_if, '{"churnCost":200}');
+    assert.ok(['HOLD', 'DEPART_ON_TIME'].includes(entry.model_decision));
   } finally {
     api.stop();
   }

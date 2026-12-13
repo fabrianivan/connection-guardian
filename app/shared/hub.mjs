@@ -2,7 +2,7 @@
 // The same code runs on rows from Confluent Cloud (live mode) and from the simulator.
 // Pure ES module: runs in Node and in the browser.
 
-import { POLICY, evaluateHold, guardrail, holdNeeded } from './policy.mjs';
+import { POLICY, evaluateHold, guardrail, holdNeeded, withOverrides, cleanOverrides, passengerOutcome } from './policy.mjs';
 import { LAND } from './maps.mjs';
 
 export const AIRPORTS = Object.freeze({
@@ -291,7 +291,10 @@ function agentDecisionFromRow(r) {
  * @param {object} t rows by table name: flight_status, flight_telemetry, passenger_state (HIGH risk rows),
  *                   hotel_inventory, connection_banks (optional), hold_decisions (optional)
  */
-export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode = POLICY.hub } = {}) {
+export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode = POLICY.hub, policyOverrides = null } = {}) {
+  // What-if: a controller's assumptions replace the policy defaults for the cost model only.
+  const whatIf = cleanOverrides(policyOverrides);
+  const policy = Object.keys(whatIf).length ? withOverrides(whatIf) : POLICY;
   const flights = t.flight_status || [];
   const flightById = new Map(flights.map((f) => [f.key, f]));
   const telemetry = t.flight_telemetry || [];
@@ -328,7 +331,8 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode
     const etd = parseTs(f.estimated_departure || cr.outbound_etd) ?? std;
     const alt = std != null ? nextDeparture(flights, destination, std, outId, hubCode) : null;
     const alternativeWaitMin = alt ? Math.round((alt.std - std) / 60000) : null;
-    const baseline = evaluateHold({ banks, outboundStatus: status, alternativeWaitMin, hotels });
+    const turnBufferMin = num(f.turn_buffer_min, undefined);
+    const baseline = evaluateHold({ banks, outboundStatus: status, alternativeWaitMin, hotels, turnBufferMin }, policy);
     const agentRow = decisionsByFlight.get(outId);
     const decision = agentDecisionFromRow(agentRow);
     const enrichedBanks = baseline.banks.map((b) => {
@@ -358,6 +362,7 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode
       guardrail: actions[outId]
         ? { verdict: actions[outId].action === 'APPROVE' ? 'APPLIED' : 'OVERRIDDEN', reasons: [] }
         : guardrail(decision, baseline),
+      turnBufferMin: turnBufferMin ?? policy.turnBufferMinutes,
       action: actions[outId] || null,
     });
   }
@@ -416,7 +421,7 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode
     medianDecisionLatencyMs: median(decided.map((c) => c.decision.latencyMs).filter((x) => x != null)),
   };
 
-  return { kpis, candidates, radar, hotels, policy: POLICY };
+  return { kpis, candidates, radar, hotels, policy, defaultPolicy: POLICY, whatIf: Object.keys(whatIf).length ? whatIf : null };
 }
 
 function median(xs) {
@@ -426,4 +431,46 @@ function median(xs) {
   return s.length % 2 ? s[m] : Math.round((s[m - 1] + s[m]) / 2);
 }
 
-export { holdNeeded, POLICY };
+/**
+ * The record of a controller's approve/override, as published to ops_actions and kept in the
+ * decision audit log: what the agent said, what the cost model said, and what the controller did.
+ */
+export function actionRecord(c, { flight, action, note = '', at = new Date().toISOString(), whatIf = null }) {
+  const wi = cleanOverrides(whatIf);
+  const d = c?.decision || null;
+  const b = c?.baseline || null;
+  return {
+    outbound_flight_id: flight,
+    action,
+    note,
+    decision: d?.decision || null,
+    hold_minutes: d?.holdMinutes ?? null,
+    request_id: d?.requestId || null,
+    guardrail: c?.guardrail?.verdict || null,
+    guardrail_reasons: (c?.guardrail?.reasons || []).join('; '),
+    agent_net_benefit: d?.netBenefit ?? null,
+    model_decision: b?.decision || null,
+    model_hold_minutes: b?.holdMinutes ?? null,
+    model_net_benefit: b?.netBenefit ?? null,
+    pax_at_risk: c?.paxAtRisk ?? null,
+    minutes_to_departure: c?.minutesToDeparture ?? null,
+    // The what-if assumptions the controller had on (JSON), empty when none. The verdicts above
+    // always use the default policy, the one the agent decides with.
+    what_if: Object.keys(wi).length ? JSON.stringify(wi) : '',
+    decided_by: 'ops-controller',
+    at,
+  };
+}
+
+/** Parse the what-if query parameter (JSON object of policy overrides); null when absent or bad. */
+export function parseWhatIf(raw) {
+  if (!raw) return null;
+  try {
+    const o = JSON.parse(raw);
+    return o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length ? o : null;
+  } catch {
+    return null;
+  }
+}
+
+export { holdNeeded, passengerOutcome, POLICY };

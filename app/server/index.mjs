@@ -10,7 +10,7 @@ import { loadConfig, ROOT } from './config.mjs';
 import { LightningQueryApi, RtceMcpClient, basicAuth } from './lightning.mjs';
 import { LiveSource } from './live-source.mjs';
 import { SimSource } from '../shared/sim-source.mjs';
-import { HUBS } from '../shared/hub.mjs';
+import { HUBS, actionRecord, parseWhatIf } from '../shared/hub.mjs';
 
 const cfg = loadConfig();
 const PUBLIC = join(ROOT, 'app', 'public');
@@ -42,14 +42,14 @@ const actionLog = [];
 // Each hub has its own source and controller actions. Simulation starts a simulator for any hub
 // the dashboard's airport switcher asks for (?hub=DPS) on first use; live mode serves the one hub
 // the Confluent pipeline computes and ignores ?hub=.
-const hubs = new Map([[primaryHub, { source: primary, actions: {} }]]);
+const hubs = new Map([[primaryHub, { source: primary, actions: {}, audit: [] }]]);
 function hubFor(url) {
   const code = String(url.searchParams.get('hub') || '').toUpperCase();
   if (cfg.mode === 'live' || !HUBS[code]) return hubs.get(primaryHub);
   if (!hubs.has(code)) {
     const source = new SimSource({ speed: cfg.simSpeed, hub: code });
     source.start();
-    hubs.set(code, { source, actions: {} });
+    hubs.set(code, { source, actions: {}, audit: [] });
   }
   return hubs.get(code);
 }
@@ -98,8 +98,8 @@ async function serveStatic(res, base, rel) {
   }
 }
 
-function stateBody({ source, actions }) {
-  const view = source.view(actions);
+function stateBody({ source, actions }, whatIf = null) {
+  const view = source.view(actions, whatIf);
   return {
     mode: source.mode(),
     hub: source.hub || cfg.hub,
@@ -116,8 +116,9 @@ const server = createServer(async (req, res) => {
   const p = url.pathname;
   try {
     const hub = p.startsWith('/api/') ? hubFor(url) : null;
-    const { source, actions } = hub || {};
-    if (req.method === 'GET' && p === '/api/state') return send(res, 200, stateBody(hub));
+    const { source, actions, audit } = hub || {};
+    if (req.method === 'GET' && p === '/api/state') return send(res, 200, stateBody(hub, parseWhatIf(url.searchParams.get('whatif'))));
+    if (req.method === 'GET' && p === '/api/audit') return send(res, 200, { hub: source.hub || cfg.hub, entries: audit });
     if (req.method === 'GET' && p === '/api/health') return send(res, 200, { ok: true, mode: source.mode(), status: source.status });
     if (req.method === 'GET' && p === '/api/passenger') {
       const pid = url.searchParams.get('id');
@@ -129,24 +130,16 @@ const server = createServer(async (req, res) => {
       return send(res, 200, { requestId: rid, events: rid ? await source.trace(rid) : [] });
     }
     if (req.method === 'POST' && p === '/api/action') {
-      const { flight, action, note = '' } = await readBody(req);
+      const { flight, action, note = '', whatIf = null } = await readBody(req);
       if (!flight || !['APPROVE', 'OVERRIDE'].includes(action)) return send(res, 400, { error: 'flight and action (APPROVE|OVERRIDE) required' });
       const view = source.view(actions);
       const c = view.candidates.find((x) => x.outboundFlightId === flight);
-      const record = {
-        outbound_flight_id: flight,
-        action,
-        note,
-        decision: c?.decision?.decision || null,
-        hold_minutes: c?.decision?.holdMinutes ?? null,
-        request_id: c?.decision?.requestId || null,
-        guardrail: c?.guardrail?.verdict || null,
-        decided_by: 'ops-controller',
-        at: new Date().toISOString(),
-      };
+      const record = actionRecord(c, { flight, action, note, whatIf, at: new Date(source.now ? source.now() : Date.now()).toISOString() });
       if (source.applyAction) source.applyAction(flight, action, note);
       const pub = cfg.mode === 'live' ? await publishAction(record) : { published: false, reason: 'simulation' };
       actions[flight] = { ...record, ...pub };
+      audit.unshift(actions[flight]);
+      if (audit.length > 500) audit.length = 500;
       if (cfg.mode === 'live') {
         actionLog.unshift({ ts: record.at, kind: 'action', text: `${action === 'APPROVE' ? 'Approved' : 'Overridden'}: ${flight.split('-')[0]}${pub.published ? ` → ${pub.topic}` : ''}` });
       }

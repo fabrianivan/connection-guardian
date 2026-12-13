@@ -24,7 +24,56 @@ export const POLICY = Object.freeze({
   overnightAfterMinutes: 360, // a wait longer than 6 h needs a hotel
   churnCost: 120, // expected future revenue lost per misconnected customer
   hotelFallbackRate: 399, // distressed rate when every partner hotel is sold out
+  // Partial holds: with a fast-track escort, passengers can still make a connection up to
+  // sprintMinutes shorter than the minimum, but only some of them do.
+  sprintMinutes: 8,
+  sprintSuccessRate: 0.5,
+  // Downstream knock-on: the held aircraft's next rotation. Minutes beyond the turnaround
+  // buffer delay the next departure too; a hold past the crew's duty slack needs a crew swap.
+  turnBufferMinutes: 20,
+  knockOnCostPerMinute: 90,
+  crewSlackMinutes: 40,
+  crewSwapCost: 2500,
 });
+
+/**
+ * The what-if overrides that actually change the policy: known numeric keys, non-negative
+ * numbers, rates at most 1. Moving the hold cap moves the overnight cap with it (unless that is
+ * given too), so an overnight flight never gets a shorter cap than any other.
+ */
+export function cleanOverrides(overrides = {}, policy = POLICY) {
+  const out = {};
+  for (const [k, v] of Object.entries(overrides || {})) {
+    if (v === null || v === '' || typeof v === 'boolean') continue;
+    let n = Number(v);
+    if (!(k in policy) || typeof policy[k] !== 'number' || !Number.isFinite(n) || n < 0) continue;
+    if (k.endsWith('Rate')) n = Math.min(1, n);
+    if (n !== policy[k]) out[k] = n;
+  }
+  if ('maxHoldMinutes' in out && !('maxHoldOvernightMinutes' in out)) {
+    const shifted = out.maxHoldMinutes + (policy.maxHoldOvernightMinutes - policy.maxHoldMinutes);
+    if (shifted !== policy.maxHoldOvernightMinutes) out.maxHoldOvernightMinutes = shifted;
+  }
+  return out;
+}
+
+/** The policy with what-if overrides applied (see cleanOverrides). */
+export function withOverrides(overrides = {}, policy = POLICY) {
+  return Object.freeze({ ...policy, ...cleanOverrides(overrides, policy) });
+}
+
+/**
+ * Cost of holding a departure h minutes: the direct per-minute cost plus the knock-on on the
+ * aircraft's next rotation and a crew swap when the hold eats the crew's duty slack.
+ */
+export function holdCost(h, { turnBufferMin, crewSlackMin } = {}, policy = POLICY) {
+  const buffer = turnBufferMin ?? policy.turnBufferMinutes;
+  const slack = crewSlackMin ?? policy.crewSlackMinutes;
+  const direct = h * policy.holdCostPerMinute;
+  const knockOn = Math.max(0, h - buffer) * policy.knockOnCostPerMinute;
+  const crew = h > 0 && h > slack ? policy.crewSwapCost : 0;
+  return { total: direct + knockOn + crew, direct, knockOn, crew };
+}
 
 /** Minutes of hold needed so a bank of passengers can make the connection. */
 export function holdNeeded(connectionMinutes, policy = POLICY) {
@@ -70,8 +119,10 @@ export function misconnectCost(waitMinutes, hotelRate, policy = POLICY) {
  * @param {string} input.outboundStatus  flight_status.status of the outbound flight
  * @param {number|null} input.alternativeWaitMin minutes from outbound STD to next departure to same destination
  * @param {Array<{name:string, available:number, rate:number}>} input.hotels
+ * @param {number} [input.turnBufferMin] slack before the aircraft's next departure (default: policy)
+ * @param {number} [input.crewSlackMin] crew duty slack (default: policy)
  */
-export function evaluateHold({ banks = [], outboundStatus = 'ON_TIME', alternativeWaitMin = null, hotels = [] }, policy = POLICY) {
+export function evaluateHold({ banks = [], outboundStatus = 'ON_TIME', alternativeWaitMin = null, hotels = [], turnBufferMin, crewSlackMin }, policy = POLICY) {
   const enriched = banks.map((b) => ({ ...b, holdNeededMin: holdNeeded(b.connectionMin, policy) }));
   const paxAtRisk = enriched.reduce((s, b) => s + b.pax, 0);
   const assisted = enriched.filter((b) => b.holdNeededMin <= 0);
@@ -85,13 +136,20 @@ export function evaluateHold({ banks = [], outboundStatus = 'ON_TIME', alternati
 
   const departed = ['DEPARTED', 'LANDED', 'CANCELLED', 'IN_AIR'].includes(String(outboundStatus).toUpperCase());
 
-  // Candidate holds: 0, or exactly what one bank needs (anything in between protects nobody extra).
-  const holds = [0, ...new Set(needsHold.map((b) => b.holdNeededMin).filter((h) => h <= maxHold))].sort((a, b) => a - b);
+  // Candidate holds: 0, exactly what one bank needs, or that minus the fast-track sprint
+  // (a partial hold: only sprintSuccessRate of that bank makes it). Anything in between protects nobody extra.
+  // The sprint comes with a hold only: departing on time protects no one beyond the escort.
+  const sprint = policy.sprintMinutes;
+  const candidates = needsHold.flatMap((b) => [b.holdNeededMin, b.holdNeededMin - sprint]).filter((h) => h > 0 && h <= maxHold);
+  const holds = [0, ...new Set(candidates)].sort((a, b) => a - b);
+  const ctx = { turnBufferMin, crewSlackMin };
   const options = holds.map((h) => {
-    const paxProtected = needsHold.filter((b) => b.holdNeededMin <= h).reduce((s, b) => s + b.pax, 0);
-    const holdCost = h * policy.holdCostPerMinute;
+    const full = needsHold.filter((b) => b.holdNeededMin <= h).reduce((s, b) => s + b.pax, 0);
+    const sprinting = sprint > 0 && h > 0 ? needsHold.filter((b) => b.holdNeededMin > h && b.holdNeededMin - sprint <= h).reduce((s, b) => s + b.pax, 0) : 0;
+    const paxProtected = full + Math.floor(sprinting * policy.sprintSuccessRate);
+    const hc = holdCost(h, ctx, policy);
     const avoided = paxProtected * cost.perPax;
-    return { holdMinutes: h, paxProtected, holdCost, avoided, net: avoided - holdCost };
+    return { holdMinutes: h, paxProtected, paxSprinting: sprinting, partial: sprinting > 0, holdCost: hc.total, holdCostBreakdown: hc, avoided, net: avoided - hc.total };
   });
 
   let best = options[0];
@@ -114,6 +172,9 @@ export function evaluateHold({ banks = [], outboundStatus = 'ON_TIME', alternati
     overnight: cost.overnight,
     maxHoldMinutes: maxHold,
     holdCost: chosen.holdCost,
+    holdCostBreakdown: chosen.holdCostBreakdown,
+    partialHold: hold && chosen.partial,
+    paxSprinting: hold ? chosen.paxSprinting : 0,
     misconnectCostAvoided: chosen.avoided,
     netBenefit: chosen.net,
     hotel: cost.overnight ? hotel : null,
@@ -122,6 +183,25 @@ export function evaluateHold({ banks = [], outboundStatus = 'ON_TIME', alternati
     options,
     departed,
   };
+}
+
+/**
+ * What one at-risk passenger is told, given the decision for their outbound flight. Mirrors
+ * flink/04_passenger_outcomes.sql. FAST_TRACK: the hold is up to sprintMinutes short of what
+ * the passenger needs, so an agent rushes them to the gate and a seat on the next flight is
+ * kept for them in case they miss it.
+ * @param {number} holdNeededMin minutes of hold this passenger needs
+ * @param {{decision:string, hold_minutes?:number, holdMinutes?:number}|null} decision
+ */
+export function passengerOutcome(holdNeededMin, decision, policy = POLICY) {
+  if (holdNeededMin <= 0) return 'PROTECTED_WITH_ASSIST';
+  if (!decision) return 'PENDING';
+  const hold = Number(decision.hold_minutes ?? decision.holdMinutes ?? 0);
+  if (String(decision.decision).toUpperCase() === 'HOLD' && hold > 0) {
+    if (holdNeededMin <= hold) return 'PROTECTED_BY_HOLD';
+    if (policy.sprintMinutes > 0 && holdNeededMin - policy.sprintMinutes <= hold) return 'FAST_TRACK';
+  }
+  return 'REACCOMMODATE';
 }
 
 /**

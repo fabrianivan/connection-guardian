@@ -110,6 +110,8 @@ export class HubSim {
       this.flights.set(`RA${601 + j}-${date}`, {
         id: `RA${601 + j}-${date}`, origin: this.hub, destination: city, std, sta,
         etd: std + late * MIN, eta: sta + late * MIN, holdUntil: null, heldMinutes: 0,
+        // Minutes of slack before this aircraft's next rotation: 5 to 44, fixed per flight number.
+        turnBufferMin: 5 + ((j * 37) % 40),
       });
     }
   }
@@ -239,6 +241,7 @@ export class HubSim {
       key: f.id, origin: f.origin, destination: f.destination,
       scheduled_departure: formatTs(f.std), scheduled_arrival: formatTs(f.sta),
       estimated_departure: formatTs(f.etd), estimated_arrival: formatTs(f.eta), status: this.#status(f, now),
+      ...(f.turnBufferMin != null ? { turn_buffer_min: f.turnBufferMin } : {}),
     }));
   }
 
@@ -314,7 +317,7 @@ export class HubSim {
     const alt = nextDeparture(flightRows, out.destination, out.std, out.id, this.hub);
     const alternativeWaitMin = alt ? Math.round((alt.std - out.std) / MIN) : null;
     const hotels = this.hotels.map((h) => ({ name: h.name, available: h.rooms, rate: h.rate }));
-    const b = evaluateHold({ banks, outboundStatus: this.#status(out, now), alternativeWaitMin, hotels });
+    const b = evaluateHold({ banks, outboundStatus: this.#status(out, now), alternativeWaitMin, hotels, turnBufferMin: out.turnBufferMin });
     const requestId = `${out.id}-${(++this.requestSeq).toString(36).padStart(4, '0')}`;
     const flight = out.id.split('-')[0];
     const altFlight = alt ? alt.flightId.split('-')[0] : null;
@@ -323,7 +326,15 @@ export class HubSim {
     const hotelName = b.hotel?.name || null;
     const inbound = b.banks.map((x) => `${x.inboundFlightId.split('-')[0]} (${x.pax} pax, ${x.connectionMin} min)`).join(', ');
     const rationale =
-      b.decision === 'HOLD'
+      b.decision === 'HOLD' && b.partialHold
+        ? (() => {
+            const sprintBanks = b.banks.filter((x) => x.holdNeededMin > b.holdMinutes && x.holdNeededMin - POLICY.sprintMinutes <= b.holdMinutes);
+            const fullBanks = b.banks.filter((x) => x.holdNeededMin > 0 && x.holdNeededMin <= b.holdMinutes);
+            const made = b.paxProtected - fullBanks.reduce((n, x) => n + x.pax, 0);
+            const list = (xs) => xs.map((x) => `${x.inboundFlightId.split('-')[0]} (${x.pax} pax, needs ${x.holdNeededMin} min)`).join(', ');
+            return `Partial hold: ${flight} waits ${b.holdMinutes} min${fullBanks.length ? `, enough for ${list(fullBanks)}` : ''}. A fast-track escort rushes the ${b.paxSprinting} passengers from ${list(sprintBanks)}; about ${made} make it. A full hold would cost more than it saves. The other ${b.paxToReaccommodate} keep a seat on ${altFlight || 'the next departure'}. Hold cost $${b.holdCost.toLocaleString('en-US')}, net benefit $${b.netBenefit.toLocaleString('en-US')}.`;
+          })()
+        : b.decision === 'HOLD'
         ? `Holding ${flight} ${b.holdMinutes} min protects ${b.paxProtected} connecting passengers from ${inbound}. Misconnecting costs $${b.misconnectCostPerPax}/pax${b.overnight ? ' incl. an overnight hotel' : ''}; the hold costs $${b.holdCost.toLocaleString('en-US')}. Net benefit $${b.netBenefit.toLocaleString('en-US')}.`
         : b.paxToReaccommodate > 0
           ? `No hold within the ${b.maxHoldMinutes} min cap pays off: ${b.paxToReaccommodate} passengers from ${inbound} need ${b.banks.map((x) => x.holdNeededMin).sort((x, y) => x - y)[0]}+ min. Rebook them now on ${altFlight || 'the next departure'}${b.overnight && hotelName ? ` and block rooms at ${hotelName}` : ''} before inventory runs out.`
@@ -350,7 +361,7 @@ export class HubSim {
     this.#trace(requestId, out, b, alt, hotels, json);
     const summary =
       b.decision === 'HOLD'
-        ? `HOLD ${b.holdMinutes} min, ${b.paxProtected + b.paxAssisted} pax protected`
+        ? `HOLD ${b.holdMinutes} min${b.partialHold ? ' (partial, fast-track)' : ''}, ${b.paxProtected + b.paxAssisted} pax protected`
         : b.paxToReaccommodate > 0
           ? `DEPART ON TIME, ${b.paxToReaccommodate} pax rebooked before landing`
           : `DEPART ON TIME, ${b.paxAssisted} pax make it with an escort`;

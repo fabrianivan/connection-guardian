@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS passenger_outcomes (
   `outbound_flight_id`  STRING,
   `final_destination`   STRING,
   `connection_minutes`  INT,
-  `outcome`             STRING COMMENT 'PROTECTED_WITH_ASSIST | PROTECTED_BY_HOLD | REACCOMMODATE',
+  `outcome`             STRING COMMENT 'PROTECTED_WITH_ASSIST | PROTECTED_BY_HOLD | FAST_TRACK | REACCOMMODATE',
   `hold_minutes`        INT,
   `alternative_flight_id` STRING,
   `hotel_name`          STRING,
@@ -39,6 +39,8 @@ SELECT
   CASE
     WHEN 30 - p.`connection_minutes` <= 0                                         THEN 'PROTECTED_WITH_ASSIST'
     WHEN d.`decision` = 'HOLD' AND 30 - p.`connection_minutes` <= d.`hold_minutes` THEN 'PROTECTED_BY_HOLD'
+    WHEN d.`decision` = 'HOLD' AND d.`hold_minutes` > 0
+     AND 30 - p.`connection_minutes` <= d.`hold_minutes` + 8                      THEN 'FAST_TRACK'
     ELSE 'REACCOMMODATE'
   END                                                           AS outcome,
   d.`hold_minutes`,
@@ -49,6 +51,10 @@ SELECT
       THEN CONCAT('Your connection to ', p.`connecting_flight_id`, ' is tight. An agent will meet you at the aircraft door and take you to your gate.')
     WHEN d.`decision` = 'HOLD' AND 30 - p.`connection_minutes` <= d.`hold_minutes`
       THEN d.`passenger_message_protected`
+    WHEN d.`decision` = 'HOLD' AND d.`hold_minutes` > 0 AND 30 - p.`connection_minutes` <= d.`hold_minutes` + 8
+      THEN CONCAT(p.`connecting_flight_id`, ' is being held ', CAST(d.`hold_minutes` AS STRING),
+                  ' min, but your connection is still very tight. A fast-track agent will meet you at the aircraft door. If you miss it, a seat on ',
+                  COALESCE(d.`alternative_flight_id`, 'the next flight'), ' is kept for you.')
     ELSE d.`passenger_message_reaccommodated`
   END                                                           AS message,
   d.`request_id`

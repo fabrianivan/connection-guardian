@@ -28,9 +28,10 @@ Steps:
 Policy (USD):
 - A bank with hold_needed_min <= 0 makes it with a gate-to-gate escort: protected, no hold needed.
 - Maximum hold 30 minutes; up to 45 minutes only when missing the flight means an overnight stay. Never hold a flight whose status is DEPARTED.
-- Holding costs 170 per minute (aircraft, crew, gate, onboard passengers).
+- hold_cost(h) = 170 per minute (aircraft, crew, gate, onboard passengers) + 90 per minute beyond the 20-minute turnaround buffer (the next rotation is delayed too) + 2500 for a crew swap when h exceeds 40.
 - Each misconnected passenger costs 150 handling and goodwill + 15 meal voucher per started 3 hours of wait + the hotel nightly rate if the wait exceeds 6 hours (399 if every partner hotel is sold out) + 120 expected churn.
-- Candidate holds are 0 or exactly one bank''s hold_needed_min within the cap. For each, pax_protected = sum of pax in banks with 0 < hold_needed_min <= hold. Choose the hold that maximises net_benefit = pax_protected * misconnect_cost_per_pax - hold_minutes * 170. Prefer the shorter hold on ties. Decide HOLD only if net_benefit > 0.
+- Partial hold: with a fast-track escort, a bank whose hold_needed_min is up to 8 minutes more than a hold h > 0 still makes it with half its pax (rounded down). Departing on time (h = 0) protects no one beyond the escort.
+- Candidate holds are 0, exactly one bank''s hold_needed_min, or one bank''s hold_needed_min - 8, if greater than 0 and within the cap. For each, pax_protected = sum of pax in banks with 0 < hold_needed_min <= h + half (rounded down) of the pax in banks with h < hold_needed_min <= h + 8. Choose the hold that maximises net_benefit = pax_protected * misconnect_cost_per_pax - hold_cost(h). Prefer the shorter hold on ties. Decide HOLD only if net_benefit > 0. pax_to_reaccommodate = pax that need a hold - pax_protected.
 
 Reply with ONE JSON object and nothing else (no markdown):
 {"decision":"HOLD" or "DEPART_ON_TIME","hold_minutes":int,"pax_at_risk":int,"pax_protected":int,"pax_to_reaccommodate":int,"misconnect_cost_per_pax_usd":number,"hold_cost_usd":number,"misconnect_cost_avoided_usd":number,"net_benefit_usd":number,"alternative_flight_id":string or null,"hotel_name":string or null,"hotel_rooms_to_block":int,"confidence":number between 0 and 1,"rationale":"at most 60 words, cite the numbers","passenger_message_protected":"at most 40 words to passengers whose connection is protected","passenger_message_reaccommodated":"at most 40 words to passengers being rebooked, naming the new flight and hotel"}'

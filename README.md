@@ -22,7 +22,9 @@ The cost model the agent applies (also coded in [`app/shared/policy.mjs`](app/sh
 | Hold cap | 30 min, or 45 min when missing the flight means an overnight stay |
 | Cost of holding | $170 per minute |
 | Cost of a misconnected passenger | $150 handling + $15 meal voucher per started 3 h of wait + hotel if the wait is over 6 h ($399 if partners are sold out) + $120 expected churn |
-| Decision | Hold length (0 or one bank's needed hold) that maximises `pax_protected × cost_per_pax − hold_min × 170` |
+| Partial hold | A hold up to 8 min shorter than a bank needs, with a fast-track escort: half of those passengers still make it (they hear `FAST_TRACK`: rushed to the gate, with a seat kept on the next flight) |
+| Knock-on | $90 per hold minute beyond the aircraft's turnaround buffer (`turn_buffer_min`, default 20), plus a $2,500 crew swap past 40 min |
+| Decision | Hold length (0, one bank's needed hold, or that minus the sprint) that maximises `pax_protected × cost_per_pax − hold_cost` |
 
 ## How it uses Confluent Intelligence
 
@@ -52,7 +54,10 @@ flowchart LR
 1. **`connection_banks`** ([`flink/02_connection_banks.sql`](flink/02_connection_banks.sql)): Flink joins itineraries with both legs' flight status into one row per (outbound, inbound) group of at-risk connecting passengers, with `connection_min` and `hold_needed_min`. It is an upsert table, so an unchanged recomputation is dropped instead of re-triggering the model.
 2. **`hold_or_go_agent`** ([`flink/03_streaming_agent.sql`](flink/03_streaming_agent.sql)): `CREATE AGENT … USING TOOLS hub_context`. The tool is the Real-Time Context Engine's MCP server (`CREATE CONNECTION … type mcp_server`), so on each trigger the agent itself queries Lightning Tables: every bank for that outbound, telemetry for each inbound (a holding aircraft lands no earlier than `hold_ends_at` + 25 min, not at its stale ETA), the next flight to the same destination, and hotel availability. `AI_RUN_AGENT` runs it per bank change; every step is logged to `agent_events`.
 3. **`hold_decisions`**, **`passenger_outcomes`**, **`hub_kpis`** ([`04`](flink/04_passenger_outcomes.sql), [`05`](flink/05_hub_kpis.sql)): structured output, per-passenger outcome and message, hub totals. All Lightning-enabled.
-4. **Dashboard** ([`app/`](app/)): reads only Lightning Tables, over the HTTP Query API or the RTCE MCP endpoint (`LIGHTNING_TRANSPORT`). It shows the approach radar (who is holding and until when), the decision queue with each inbound bank and the agent's verdict and rationale, partner hotel inventory, a passenger lookup with the message they receive, and the agent trace for any decision. The deterministic cost model runs beside the agent as a guardrail: when they disagree the card says **REVIEW** and Approve asks for confirmation.
+4. **Dashboard** ([`app/`](app/)): reads only Lightning Tables, over the HTTP Query API or the RTCE MCP endpoint (`LIGHTNING_TRANSPORT`). It shows the approach radar (who is holding and until when), the decision queue with each inbound bank and the agent's verdict and rationale, partner hotel inventory, a passenger lookup with the message they receive, and the agent trace for any decision. The deterministic cost model runs beside the agent as a guardrail: when they disagree the card says **REVIEW** and Approve asks for confirmation. Each card also charts the net benefit of every hold length the cost model weighed (partial holds striped).
+   - **What-if**: sliders for hold cost, hold cap, churn, knock-on and sprint success re-run the cost model on the queue (`/api/state?whatif={...}`, per viewer). The agent keeps its own policy, so cards it now disagrees with show REVIEW.
+   - **On phones**: a compact header that scrolls away, the decision queue first, and a sticky bar to jump between sections (with the hub clock and a dot while decisions wait for review).
+   - **Decision log**: every approve/override with the agent's and the cost model's verdicts, the guardrail reasons and the controller's note (`/api/audit`), the agent's agreement rate, and a CSV download.
 
 ## Run it
 

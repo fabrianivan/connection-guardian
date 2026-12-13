@@ -2,7 +2,10 @@
 // and in the browser (the static build that Vercel serves).
 
 import { HubSim, activeStartMs } from './sim.mjs';
-import { buildHubView } from './hub.mjs';
+import { buildHubView, actionRecord, parseWhatIf } from './hub.mjs';
+
+// Re-exported for the browser API (app/public/local-api.js).
+export { actionRecord, parseWhatIf };
 
 export class SimSource {
   constructor({ speed = 1, seed = 42, hub = 'SFO', startMs = activeStartMs(hub) } = {}) {
@@ -36,10 +39,10 @@ export class SimSource {
     return this.sim.now();
   }
 
-  view(actions) {
+  view(actions, policyOverrides = null) {
     const t = this.sim.tables();
     const passenger_state = t.passenger_state.filter((p) => p.risk === 'HIGH');
-    return buildHubView({ ...t, passenger_state }, { nowMs: this.sim.now(), actions, hub: this.hub });
+    return buildHubView({ ...t, passenger_state }, { nowMs: this.sim.now(), actions, hub: this.hub, policyOverrides });
   }
 
   async passenger(passengerId) {
