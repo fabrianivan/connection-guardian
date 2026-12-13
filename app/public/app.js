@@ -108,9 +108,13 @@ function renderHeader(s) {
   const st = s.status || {};
   const age = st.lastRefresh ? Math.max(0, Math.round((Date.now() - Date.parse(st.lastRefresh)) / 1000)) : null;
   const errs = Object.keys(st.errors || {});
+  // Live mode says how fresh the Lightning Tables are; the simulator just shows a blinking "live"
+  // while it runs (the badge beside it still says Simulation).
   $('fresh').textContent = live
     ? `${age != null ? `refreshed ${age}s ago` : 'loading…'}${errs.length ? ` · ⚠ ${errs.join(', ')}` : ''}`
-    : `${browser ? 'in your browser' : 'no Confluent credentials'} · same tables as live`;
+    : 'live';
+  $('fresh').classList.toggle('pulse', !live);
+  $('fresh').title = live ? '' : `Simulated hub ${browser ? 'running in your browser' : 'on the server, no Confluent credentials'}, updating live`;
   $('simControls').hidden = live;
   // Live mode reads one hub's tables: the switcher shows it but cannot change it.
   $('hubSelect').disabled = live;

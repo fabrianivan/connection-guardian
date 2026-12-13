@@ -34,6 +34,14 @@ h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: #
 .brand > div { min-width: 0; }
 .status { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; justify-content: flex-end; }
 .status #fresh { font-size: 12px; }
+/* The simulator's blinking "live": a short label, shown at every width. */
+.status #fresh.pulse {
+  display: inline-flex; align-items: center; gap: 6px; flex: none; flex-basis: auto; order: 0;
+  color: var(--green); font-weight: 650; letter-spacing: .02em; text-transform: lowercase;
+}
+.status #fresh.pulse::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 0 rgba(63, 217, 154, .6); animation: blink 1.6s infinite, ring 1.6s infinite; }
+@keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(63, 217, 154, .55); } 70%, 100% { box-shadow: 0 0 0 6px rgba(63, 217, 154, 0); } }
+@media (prefers-reduced-motion: reduce) { .status #fresh.pulse::before, .badge.live::before { animation: none; } }
 .clock { font-variant-numeric: tabular-nums; font-weight: 600; }
 .badge { padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid var(--line); background: var(--panel-2); }
 .badge.live { color: #062b1d; background: var(--green); border-color: var(--green); }
@@ -264,7 +272,7 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
 
 /* Narrow tablets: the brand keeps its line, so drop the source line rather than stack the controls. */
 @media (max-width: 860px) {
-  .status #fresh { display: none; }
+  .status #fresh:not(.pulse) { display: none; }
 }
 
 /* Medium: radar and side panels share the left column, the queue runs down the right. */
@@ -277,7 +285,7 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .radar-panel, .side { position: static; }
   .side { max-height: none; overflow: visible; align-self: start; }
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .status #fresh { flex-basis: 100%; text-align: right; order: 5; }
+  .status #fresh:not(.pulse) { flex-basis: 100%; text-align: right; order: 5; }
 }
 
 /* Section bar and back-to-top arrow: phones only. */
@@ -296,7 +304,7 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
   .logo { width: 26px; height: 26px; }
   .brand h1 { font-size: 16px; white-space: nowrap; }
   .title-row { gap: 4px 8px; } /* the hub chip drops under the title on the narrowest phones */
-  #sub, .status #fresh, .status .clock, .speed-label { display: none; }
+  #sub, .status #fresh:not(.pulse), .status .clock, .speed-label { display: none; }
   .status { justify-content: flex-start; flex-wrap: nowrap; gap: 8px; padding: 0 12px 9px; background: #0d1428; }
   .badge { padding: 4px 9px; font-size: 11.5px; flex: none; }
   .sim-controls { flex: 1; min-width: 0; gap: 8px; }
