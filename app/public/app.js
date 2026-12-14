@@ -1,4 +1,4 @@
-import { AIRPORTS, HUBS, bearingDeg, distanceNm, hubProfile, passengerOutcome, POLICY } from '/shared/hub.mjs';
+import { AIRPORTS, HUBS, bearingDeg, distanceNm, hubProfile, passengerOutcome, POLICY, approvalBlocker, DECISION_LEAD_MIN } from '/shared/hub.mjs';
 
 // The static build (Vercel) has no server: it marks index.html with the hub to show and runs the
 // simulator in the browser behind the same /api/* calls. With a server, every call names the hub
@@ -31,6 +31,13 @@ const hhmm = (v) => {
   return Number.isNaN(d.getTime()) ? s.slice(11, 16) : local(d.getTime()).slice(11, 16);
 };
 const money = (n) => (n == null ? '–' : `$${Math.round(n).toLocaleString('en-US')}`);
+// Money with a proper minus sign, and a short form ($12.3k) for chart labels.
+const moneySigned = (n) => (n == null ? '–' : `${n < 0 ? '−' : ''}$${Math.abs(Math.round(n)).toLocaleString('en-US')}`);
+const moneyShort = (n) => {
+  const a = Math.abs(n);
+  const body = a >= 1000 ? `${(a / 1000).toFixed(a >= 10000 ? 0 : 1).replace(/\.0$/, '')}k` : `${Math.round(a)}`;
+  return `${n < 0 ? '−' : ''}$${body}`;
+};
 const signed = (n) => (n > 0 ? `+${n}` : `${n}`);
 
 // Sticky columns sit right under the header, whatever height it wraps to at this width. The queue
@@ -88,8 +95,10 @@ function render(s) {
   renderKpis(s);
   renderRadar(s.radar || []);
   renderQueue(s);
+  renderImpact(s.impact);
   renderHotels(s.hotels || [], s.kpis);
   renderActivity(s.activity || []);
+  checkDeadlines(s);
 }
 
 function renderHeader(s) {
@@ -230,6 +239,8 @@ async function switchHub(code) {
   queueView.open.clear();
   queueView.seeded = false;
   queueView.filter = 'all';
+  queueView.sel = null;
+  alerts.fired.clear();
   $('paxId').value = '';
   $('paxResult').innerHTML = '';
   $('paxSamples').innerHTML = '';
@@ -334,6 +345,7 @@ function optionsChart(b) {
 function costNotes(c) {
   const b = c.baseline || {};
   const notes = [];
+  if (c.gateChangeMin) notes.push(`<span class="tag hold" title="This flight moved to a far pier: every connecting passenger needs ${c.gateChangeMin} min more">gate change +${c.gateChangeMin} min walk</span>`);
   if (b.partialHold) notes.push(`<span class="tag hold" title="A short hold plus a fast-track escort: about half of the ${b.paxSprinting} sprinting passengers make it">partial hold · ${b.paxSprinting} sprint</span>`);
   const bd = b.holdCostBreakdown || {};
   if (bd.knockOn) notes.push(`<span class="tag" title="Hold minutes beyond the ${c.turnBufferMin} min turnaround buffer delay the next rotation">knock-on ${money(bd.knockOn)}</span>`);
@@ -342,10 +354,21 @@ function costNotes(c) {
   return notes.length ? `<div class="cost-notes">${notes.join(' ')}</div>` : '';
 }
 
+// Decisions waiting on the controller count down to DECISION_LEAD_MIN before departure; the chip
+// turns amber inside ALERT_MIN and red once the time is up.
+const ALERT_MIN = 5;
+function countdown(c) {
+  if (!c.needsAction || c.minutesToDeadline == null) return '';
+  const m = c.minutesToDeadline;
+  const cls = m <= 0 ? 'late' : m <= ALERT_MIN ? 'soon' : '';
+  const text = m <= 0 ? 'decide now' : `${m} min to decide`;
+  return `<span class="due ${cls}" title="Act by ${hhmm(c.deadlineAt)} ${esc(HUB.tz.label)}, ${DECISION_LEAD_MIN} min before departure"><svg viewBox="0 0 12 12" aria-hidden="true"><circle cx="6" cy="6.5" r="4.6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M6 4v2.7l1.7 1" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></svg>${text}</span>`;
+}
+
 const kindOf = (c) => (!c.decision ? 'pending' : String(c.decision.decision).toUpperCase() === 'HOLD' ? 'hold' : 'go');
 
 // Decision queue view: which filter is on and which cards are open. Kept across the 2 s re-renders.
-const queueView = { filter: 'all', open: new Set(), seeded: false, showAll: false };
+const queueView = { filter: 'all', open: new Set(), seeded: false, showAll: false, sel: null };
 // Phones list the most urgent flights first and the rest on request, so hotels, lookup and
 // activity are not 25 cards away.
 const PHONE = matchMedia('(max-width: 760px)');
@@ -395,12 +418,12 @@ function card(c, policy) {
   const source = d ? `<span class="agent-tag">${d.simulated ? 'simulated agent' : 'hold_or_go_agent'}${d.latencyMs ? ` · ${(d.latencyMs / 1000).toFixed(1)} s` : ''}${d.decidedAt ? ` · ${hhmm(d.decidedAt)}` : ''}</span>` : '';
   const stale = c.decisionStale ? `<span class="tag hold" title="The agent saw ${d.paxAtRiskSeen} pax; ${c.paxAtRisk} now at risk">re-assessing</span>` : '';
   const id = c.outboundFlightId;
-  return `<details class="card ${kind}" data-card="${esc(id)}"${queueView.open.has(id) ? ' open' : ''}>
+  return `<details class="card ${kind}${queueView.sel === id ? ' sel' : ''}" data-card="${esc(id)}"${queueView.open.has(id) ? ' open' : ''}>
     <summary class="card-sum">
       <span class="chev" aria-hidden="true"></span>
       <span class="flight"><span class="nowrap">${esc(flightNo(id))} <span class="arrow">${esc(HUB.code)} →</span> ${esc(c.destination)}</span> <span class="tag status-tag">${esc(String(c.status).toLowerCase())}</span>${flag}</span>
       ${pill}
-      <span class="sum-line"><span class="sum-status">${esc(String(c.status).toLowerCase())} · </span><span class="nowrap">STD ${hhmm(c.std)}</span> · <span class="nowrap">${when}</span> · <span class="nowrap"><b>${c.paxAtRisk}</b> pax at risk</span> · <span class="nowrap">${c.banks.length} inbound</span>${d ? ` · <span class="nowrap">net <b>${money(d.netBenefit)}</b></span>` : ''}</span>
+      <span class="sum-line">${countdown(c)}<span class="sum-status">${esc(String(c.status).toLowerCase())} · </span><span class="nowrap">STD ${hhmm(c.std)}</span> · <span class="nowrap">${when}</span> · <span class="nowrap"><b>${c.paxAtRisk}</b> pax at risk</span> · <span class="nowrap">${c.banks.length} inbound</span>${d ? ` · <span class="nowrap">net <b>${money(d.netBenefit)}</b></span>` : ''}</span>
     </summary>
     <div class="card-body">
       <div class="banks">${c.banks.map((x) => bankRow(x, policy, b.maxHoldMinutes)).join('')}</div>
@@ -427,8 +450,11 @@ function renderQueue(s) {
   const cands = s.candidates || [];
   $('queueNote').textContent = `${cands.length} outbound flights at risk · soonest first`;
   $('mNavQueue').textContent = cands.length || '';
-  // Amber dot on the phone's Queue chip while decisions wait for review.
-  document.querySelector('[data-sec="queuePanel"]').classList.toggle('alert', cands.some((c) => c.guardrail?.verdict === 'REVIEW'));
+  // Amber dot on the phone's Queue chip while decisions wait for review or are about to run out of time.
+  document.querySelector('[data-sec="queuePanel"]').classList.toggle('alert', cands.some((c) => c.guardrail?.verdict === 'REVIEW' || (c.needsAction && c.minutesToDeadline <= ALERT_MIN)));
+  const agreed = cands.filter((c) => !approvalBlocker(c)).length;
+  $('approveAgreed').disabled = !agreed;
+  $('approveAgreed').textContent = agreed ? `✓ Approve ${agreed} agreed` : '✓ Approve agreed';
   $('queueFilters').innerHTML = FILTERS.map(
     ([key, label, match]) =>
       `<button type="button" class="seg${queueView.filter === key ? ' on' : ''}" data-filter="${key}" aria-pressed="${queueView.filter === key}">${label} <span class="n">${cands.filter(match).length}</span></button>`,
@@ -444,10 +470,22 @@ function renderQueue(s) {
   $('expandAll').disabled = !shown.length;
   const listed = PHONE.matches && !queueView.showAll ? shown.slice(0, PHONE_CARDS) : shown;
   const more = shown.length - listed.length;
+  // The queue is redrawn every refresh: put keyboard focus back on the same card or button.
+  const active = document.activeElement;
+  const keep = active && $('queue').contains(active) ? focusKey(active) : null;
   $('queue').innerHTML = shown.length
     ? listed.map((c) => card(c, s.policy)).join('') +
       (more > 0 ? `<button type="button" class="btn ghost more" data-more="1">Show ${more} more flight${more > 1 ? 's' : ''}</button>` : '')
     : `<div class="empty">${cands.length ? 'No flights in this view.' : 'No connections at risk right now. The agent is watching every inbound ETA.'}</div>`;
+  if (keep) document.querySelector(`#queue ${keep}`)?.focus({ preventScroll: true });
+}
+
+function focusKey(el) {
+  for (const k of ['approve', 'override', 'trace']) if (el.dataset?.[k]) return `[data-${k}="${CSS.escape(el.dataset[k])}"]`;
+  const card = el.closest('[data-card]');
+  if (card && el.tagName === 'SUMMARY') return `[data-card="${CSS.escape(card.dataset.card)}"] > summary`;
+  if (el.dataset?.more) return '[data-more]';
+  return null;
 }
 
 PHONE.addEventListener('change', () => state && renderQueue(state));
@@ -522,9 +560,8 @@ document.addEventListener('click', async (e) => {
 
 $('disrupt').addEventListener('click', async () => {
   $('disrupt').disabled = true;
-  await api('/api/sim/disrupt', { method: 'POST' });
+  await runScenario('atc');
   setTimeout(() => ($('disrupt').disabled = false), 3000);
-  refresh();
 });
 $('speed').addEventListener('change', (e) =>
   api('/api/sim/speed', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ speed: Number(e.target.value) }) }),
@@ -763,3 +800,394 @@ const sectionObserver = new IntersectionObserver(
   { rootMargin: '-110px 0px -55% 0px' },
 );
 for (const c of chips) sectionObserver.observe($(c.dataset.sec));
+
+// --- toasts ---------------------------------------------------------------------------
+// Short notes at the bottom of the screen: scenario results, bulk approvals, deadline alerts.
+function toast(text, { kind = '', action = null, ms = 6000 } = {}) {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.innerHTML = `<span class="msg">${esc(text)}</span>${action ? `<button type="button" class="btn small ghost">${esc(action.label)}</button>` : ''}<button type="button" class="x" aria-label="Dismiss">✕</button>`;
+  el.querySelector('.x').addEventListener('click', () => el.remove());
+  if (action) el.querySelector('.btn').addEventListener('click', () => { action.run(); el.remove(); });
+  $('toasts').append(el);
+  while ($('toasts').children.length > 3) $('toasts').firstElementChild.remove();
+  setTimeout(() => el.remove(), ms);
+}
+
+// --- disruption scenarios -------------------------------------------------------------
+const SCENARIO_MENU = [
+  ['atc', '⛈', 'ATC hold', 'Three arrivals into holding'],
+  ['storm', '🌩', 'Thunderstorm', 'Up to five arrivals hold longer'],
+  ['groundstop', '🛑', 'Ground stop', 'Flights to the hub wait at their origin'],
+  ['gatechange', '🚶', 'Gate change', 'Two departures move to a far pier'],
+];
+$('scenarioMenu').innerHTML = SCENARIO_MENU.map(
+  ([key, icon, label, hint]) =>
+    `<button type="button" role="menuitem" data-scenario="${key}"><span class="ic" aria-hidden="true">${icon}</span><span class="txt"><b>${esc(label)}</b><span>${esc(hint)}</span></span></button>`,
+).join('');
+
+function setScenarioMenu(open, { focus = false } = {}) {
+  $('scenarioMenu').hidden = !open;
+  $('scenarioBtn').setAttribute('aria-expanded', String(open));
+  if (open && focus) $('scenarioMenu').querySelector('button')?.focus();
+}
+$('scenarioBtn').addEventListener('click', () => setScenarioMenu($('scenarioMenu').hidden, { focus: true }));
+document.addEventListener('click', (e) => {
+  if (!$('scenarioMenu').hidden && !$('scenarioWrap').contains(e.target)) setScenarioMenu(false);
+});
+$('scenarioMenu').addEventListener('keydown', (e) => {
+  const items = [...$('scenarioMenu').querySelectorAll('button')];
+  const i = items.indexOf(document.activeElement);
+  if (e.key === 'Escape') {
+    setScenarioMenu(false);
+    $('scenarioBtn').focus();
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+  } else return;
+  e.stopPropagation();
+});
+$('scenarioMenu').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-scenario]');
+  if (!b) return;
+  setScenarioMenu(false);
+  runScenario(b.dataset.scenario);
+});
+
+async function runScenario(name) {
+  const label = SCENARIO_MENU.find(([k]) => k === name)?.[2] || name;
+  try {
+    const res = await api('/api/sim/scenario', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    const r = await res.json();
+    if (!res.ok) return toast(`${label}: ${r.error || 'failed'}`);
+    toast(r.flights?.length ? `${label}: ${r.flights.map(flightNo).join(', ')}` : `${label}: no flights in range right now. Try again in a few minutes.`);
+  } catch {
+    toast(`${label}: the simulator did not answer`);
+  }
+  refresh();
+}
+
+// --- bulk approval --------------------------------------------------------------------
+// Every decision that matches the cost model, in one click. The server checks each flight again
+// and skips any that changed in the meantime.
+$('approveAgreed').addEventListener('click', async () => {
+  const list = (state?.candidates || []).filter((c) => !approvalBlocker(c));
+  if (!list.length) return;
+  const lines = list.map((c) => `${flightNo(c.outboundFlightId)} → ${c.destination}: ${kindOf(c) === 'hold' ? `hold ${c.decision.holdMinutes} min` : 'depart on time'}`);
+  if (!confirm(`Approve ${list.length} decision${list.length === 1 ? '' : 's'} that match${list.length === 1 ? 'es' : ''} the cost model?\n\n${lines.join('\n')}`)) return;
+  $('approveAgreed').disabled = true;
+  try {
+    const res = await api('/api/action/bulk', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ flights: list.map((c) => c.outboundFlightId), whatIf: Object.keys(whatIf).length ? whatIf : null }),
+    });
+    const r = await res.json();
+    const skipped = r.skipped || [];
+    toast(`Approved ${r.approved?.length || 0} decision${r.approved?.length === 1 ? '' : 's'}${skipped.length ? ` · skipped ${skipped.map((x) => `${flightNo(x.flight)} (${x.reason})`).join(', ')}` : ''}`);
+  } catch {
+    toast('Bulk approval failed: the server did not answer');
+  }
+  refresh();
+});
+
+// --- keyboard -------------------------------------------------------------------------
+// J/K select the next/previous flight, A approves, O overrides, T opens the trace, 1-4 filter.
+function selectCard(id, { focus = false, block = 'nearest' } = {}) {
+  queueView.sel = id;
+  for (const d of document.querySelectorAll('#queue details[data-card]')) d.classList.toggle('sel', d.dataset.card === id);
+  if (!focus) return;
+  const sum = document.querySelector(`#queue [data-card="${CSS.escape(id)}"] > summary`);
+  sum?.focus({ preventScroll: true });
+  sum?.scrollIntoView({ block, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+$('queue').addEventListener('focusin', (e) => {
+  const d = e.target.closest('details[data-card]');
+  if (d) selectCard(d.dataset.card);
+});
+
+/** Bring a flight's card into view, open and selected, whatever the filter. */
+function showCard(id) {
+  if (!state) return;
+  const c = state.candidates.find((x) => x.outboundFlightId === id);
+  if (!c) return;
+  if (!FILTERS.find(([k]) => k === queueView.filter)[2](c)) queueView.filter = 'all';
+  queueView.showAll = true;
+  queueView.open.add(id);
+  renderQueue(state);
+  selectCard(id, { focus: true, block: 'center' });
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return;
+  const t = e.target;
+  if (['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName) || t.isContentEditable) return;
+  if (document.querySelector('dialog[open]') || !$('scenarioMenu').hidden) return;
+  const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  // "?" is Shift+/ on most layouts; some keyboards and tools report the "/" instead.
+  if (k === '?' || (k === '/' && e.shiftKey)) {
+    e.preventDefault();
+    $('keysDialog').showModal();
+    return;
+  }
+  if (!state) return;
+  if (['1', '2', '3', '4'].includes(k)) {
+    queueView.filter = FILTERS[Number(k) - 1][0];
+    renderQueue(state);
+    $('queue').scrollTop = 0;
+    return;
+  }
+  const cards = [...document.querySelectorAll('#queue details[data-card]')];
+  if (!cards.length) return;
+  if (k === 'j' || k === 'k') {
+    e.preventDefault();
+    const i = cards.findIndex((c) => c.dataset.card === queueView.sel);
+    const next = i < 0 ? 0 : Math.max(0, Math.min(cards.length - 1, i + (k === 'j' ? 1 : -1)));
+    selectCard(cards[next].dataset.card, { focus: true });
+    return;
+  }
+  const cur = cards.find((c) => c.dataset.card === queueView.sel);
+  const btn = cur && { a: '[data-approve]', o: '[data-override]', t: '[data-trace]' }[k];
+  if (!btn) return;
+  const b = cur.querySelector(btn);
+  if (!b) return;
+  e.preventDefault();
+  cur.open = true;
+  if (!b.disabled) b.click();
+});
+$('keysBtn').addEventListener('click', () => $('keysDialog').showModal());
+$('keysClose').addEventListener('click', () => $('keysDialog').close());
+
+// --- deadline alerts ------------------------------------------------------------------
+// Off: the countdown chips only. On: a toast, a short chime and (with the tab in the background
+// and permission given) a browser notification when a decision has ALERT_MIN minutes left.
+const alerts = { on: localStorage.getItem('cg-alerts') === 'on', fired: new Set(), audio: null };
+function showAlertsState() {
+  $('alertsBtn').textContent = alerts.on ? '🔔 Alerts on' : '🔕 Alerts off';
+  $('alertsBtn').setAttribute('aria-pressed', String(alerts.on));
+  $('alertsBtn').classList.toggle('on', alerts.on);
+}
+function audio() {
+  const Ctx = window.AudioContext || window.webkitAudioContext;
+  if (!Ctx) return null;
+  alerts.audio ||= new Ctx();
+  if (alerts.audio.state === 'suspended') alerts.audio.resume();
+  return alerts.audio;
+}
+function chime() {
+  const ctx = audio();
+  if (!ctx) return;
+  const t0 = ctx.currentTime;
+  for (const [i, f] of [880, 1175].entries()) {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t0 + i * 0.18);
+    g.gain.exponentialRampToValueAtTime(0.18, t0 + i * 0.18 + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t0 + i * 0.18 + 0.16);
+    o.connect(g).connect(ctx.destination);
+    o.start(t0 + i * 0.18);
+    o.stop(t0 + i * 0.18 + 0.17);
+  }
+}
+$('alertsBtn').addEventListener('click', async () => {
+  alerts.on = !alerts.on;
+  localStorage.setItem('cg-alerts', alerts.on ? 'on' : 'off');
+  showAlertsState();
+  if (!alerts.on) return;
+  chime(); // a click is a user gesture: the browser lets the page play sound from now on
+  if ('Notification' in window && Notification.permission === 'default') {
+    try {
+      await Notification.requestPermission();
+    } catch {}
+  }
+});
+// Alerts left on from an earlier visit: sound is allowed after the first click or key press.
+for (const ev of ['pointerdown', 'keydown']) addEventListener(ev, () => alerts.on && audio(), { once: true });
+showAlertsState();
+
+function checkDeadlines(s) {
+  const urgent = (s.candidates || []).filter((c) => c.needsAction && c.minutesToDeadline != null && c.minutesToDeadline <= ALERT_MIN);
+  const ids = new Set(urgent.map((c) => c.outboundFlightId));
+  // A flight that stops being urgent (approved, overridden, re-decided) can alert again later.
+  for (const id of alerts.fired) if (!ids.has(id)) alerts.fired.delete(id);
+  const fresh = urgent.filter((c) => !alerts.fired.has(c.outboundFlightId));
+  for (const c of fresh) alerts.fired.add(c.outboundFlightId);
+  if (!fresh.length || !alerts.on) return;
+  const first = fresh[0];
+  const left = (c) => (c.minutesToDeadline <= 0 ? 'out of time' : `${c.minutesToDeadline} min left`);
+  const text = fresh.length === 1
+    ? `${flightNo(first.outboundFlightId)} → ${first.destination}: ${kindOf(first) === 'hold' ? `hold ${first.decision.holdMinutes} min` : 'decision'} needs you, ${left(first)}`
+    : `${fresh.length} decisions need you within ${ALERT_MIN} min: ${fresh.map((c) => flightNo(c.outboundFlightId)).join(', ')}`;
+  toast(text, { kind: 'alert', action: { label: 'Show', run: () => showCard(first.outboundFlightId) }, ms: 10000 });
+  chime();
+  if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+    const n = new Notification(`Connection Guardian · ${HUB.code}`, { body: text, tag: 'cg-deadline' });
+    n.onclick = () => {
+      window.focus();
+      showCard(first.outboundFlightId);
+      n.close();
+    };
+  }
+}
+
+// --- impact today ---------------------------------------------------------------------
+// The agent's plan against never holding and always holding, per flight and summed over the day.
+// Colours checked with the dataviz validator on the panel surface (#111a2d): violet is the agent,
+// amber holding, and never holding is the $0 baseline every net is measured from.
+let impactHoverT = null;
+
+function renderImpact(im) {
+  if (!im) return;
+  if (!im.flights) {
+    $('impactStats').innerHTML = '<div class="muted small">Totals start once the agent decides its first flights.</div>';
+    $('impactChart').innerHTML = '';
+    $('impactNote').textContent = '';
+    return;
+  }
+  const t = im.totals;
+  const rows = [
+    ['plan', 'Agent plan', t.plan],
+    ['always', 'Always hold', t.always],
+    ['never', 'Never hold', t.never],
+  ];
+  const best = Math.max(...rows.map(([, , v]) => v.net));
+  const unique = rows.filter(([, , v]) => v.net === best).length === 1;
+  $('impactStats').innerHTML = `<table class="impact-table">
+    <thead><tr><th scope="col">Strategy</th><th scope="col">Pax protected</th><th scope="col">Net</th></tr></thead>
+    <tbody>${rows
+      .map(
+        ([k, label, v]) =>
+          `<tr><th scope="row"><i class="sw ${k}" aria-hidden="true"></i>${label}</th><td class="num">${v.pax.toLocaleString('en-US')} <span class="muted">/ ${im.paxAtRisk.toLocaleString('en-US')}</span></td><td class="num${v.net === best && unique ? ' best' : ''}">${v.net === best && unique ? '<span class="tag ok">best</span> ' : ''}${moneySigned(v.net)}</td></tr>`,
+      )
+      .join('')}</tbody></table>`;
+  $('impactChart').innerHTML = impactChart(im);
+  if (impactHoverT != null) showImpactTip(impactHoverT);
+  $('impactNote').textContent = `${im.flights} flight${im.flights === 1 ? '' : 's'} decided · ${im.departed} departed · ${im.approved} approved${im.overridden ? ` · ${im.overridden} overridden (counted as no hold)` : ''}. Dashed: flights still to depart.`;
+}
+
+let impactGeom = null;
+function impactChart(im) {
+  const pts = im.series;
+  const W = Math.max(240, Math.round($('impactChart').clientWidth || 300));
+  const H = 140;
+  const pad = { l: 42, r: 8, t: 12, b: 20 };
+  let x0 = Math.min(pts[0].t, im.now);
+  let x1 = Math.max(pts.at(-1).t, im.now);
+  if (x1 - x0 < 30 * 60000) {
+    x0 -= 15 * 60000;
+    x1 += 15 * 60000;
+  }
+  const vals = [0, ...pts.flatMap((p) => [p.plan, p.always])];
+  let [y0, y1] = [Math.min(...vals), Math.max(...vals)];
+  if (y1 - y0 < 1000) y1 = y0 + 1000;
+  const step = niceStep((y1 - y0) / 3);
+  y0 = Math.floor(y0 / step) * step;
+  y1 = Math.ceil(y1 / step) * step;
+  const X = (v) => pad.l + ((v - x0) / (x1 - x0)) * (W - pad.l - pad.r);
+  const Y = (v) => pad.t + ((y1 - v) / (y1 - y0)) * (H - pad.t - pad.b);
+  impactGeom = { pts, X, Y, W, H, pad, x0, x1 };
+
+  // Each series is a step line: the running total jumps when a flight departs. Solid up to now,
+  // dashed for flights still to go.
+  const steps = (key) => {
+    let past = `M${X(x0).toFixed(1)},${Y(0).toFixed(1)}`;
+    let future = '';
+    let last = 0;
+    for (const p of pts) {
+      const seg = `H${X(p.t).toFixed(1)}V${Y(p[key]).toFixed(1)}`;
+      if (p.t <= im.now) past += seg;
+      else future += future ? seg : `M${X(Math.max(im.now, x0)).toFixed(1)},${Y(last).toFixed(1)}${seg}`;
+      if (p.t <= im.now) last = p[key];
+    }
+    if (!future && im.now < x1) past += `H${X(im.now).toFixed(1)}`;
+    return { past, future, end: pts.at(-1)[key] };
+  };
+  const series = [
+    ['plan', 'Agent', steps('plan')],
+    ['always', 'Always hold', steps('always')],
+  ];
+
+  let g = '';
+  for (let v = y0; v <= y1 + 1e-6; v += step) {
+    g += `<line class="grid${v === 0 ? ' zero' : ''}" x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"/>`;
+    g += `<text class="ax" x="${pad.l - 6}" y="${(Y(v) + 3.5).toFixed(1)}" text-anchor="end">${moneyShort(v)}</text>`;
+  }
+  const tLabel = (ms) => local(ms).slice(11, 16);
+  g += `<text class="ax" x="${pad.l}" y="${H - 5}">${tLabel(x0)}</text><text class="ax" x="${W - pad.r}" y="${H - 5}" text-anchor="end">${tLabel(x1)}</text>`;
+  if (im.now > x0 && im.now < x1) {
+    const nx = X(im.now).toFixed(1);
+    g += `<line class="now" x1="${nx}" x2="${nx}" y1="${pad.t - 4}" y2="${H - pad.b}"/><text class="ax now-l" x="${nx}" y="${H - 5}" text-anchor="middle">now</text>`;
+  }
+  for (const [k, , st] of series) {
+    g += `<path class="ln ${k}" d="${st.past}"/>`;
+    if (st.future) g += `<path class="ln ${k} future" d="${st.future}"/>`;
+  }
+  // End markers with the running total, nudged apart when they meet. Labels use text ink; the
+  // dot beside each carries the series colour.
+  const ends = series.map(([k, label, st]) => ({ k, label, v: st.end, y: Y(st.end) })).sort((a, b) => a.y - b.y);
+  for (let i = 1; i < ends.length; i++) if (ends[i].y - ends[i - 1].y < 13) ends[i].y = ends[i - 1].y + 13;
+  const ex = X(pts.at(-1).t);
+  for (const e of ends) {
+    g += `<circle class="dot ${e.k}" cx="${ex.toFixed(1)}" cy="${Y(e.v).toFixed(1)}" r="3.5"/>`;
+  }
+  g += `<rect class="hit" x="${pad.l}" y="0" width="${W - pad.l - pad.r}" height="${H}"/>`;
+  const legend = ends
+    .map((e) => `<span><i class="sw ${e.k}" aria-hidden="true"></i>${e.label} <b class="num">${moneyShort(e.v)}</b></span>`)
+    .join('');
+  return `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="Running net benefit over the day: agent ${moneyShort(ends.find((e) => e.k === 'plan').v)}, always hold ${moneyShort(ends.find((e) => e.k === 'always').v)}, never hold $0">${g}<g class="cross" hidden></g></svg>
+    <div class="impact-legend">${legend}<span><i class="sw never" aria-hidden="true"></i>Never hold <b class="num">$0</b></span></div>
+    <div class="impact-tip" hidden></div>`;
+}
+
+function niceStep(raw) {
+  const p = 10 ** Math.floor(Math.log10(Math.max(1, raw)));
+  const m = raw / p;
+  return (m <= 1 ? 1 : m <= 2 ? 2 : m <= 5 ? 5 : 10) * p;
+}
+
+function showImpactTip(t) {
+  const geo = impactGeom;
+  const svg = $('impactChart').querySelector('svg');
+  const tip = $('impactChart').querySelector('.impact-tip');
+  if (!geo || !svg || !tip) return;
+  // Nearest flight by departure time.
+  const p = geo.pts.reduce((a, b) => (Math.abs(b.t - t) < Math.abs(a.t - t) ? b : a));
+  impactHoverT = p.t;
+  const x = geo.X(p.t);
+  const cross = svg.querySelector('.cross');
+  cross.removeAttribute('hidden');
+  cross.innerHTML = `<line x1="${x.toFixed(1)}" x2="${x.toFixed(1)}" y1="${geo.pad.t - 4}" y2="${geo.H - geo.pad.b}"/>${['plan', 'always'].map((k) => `<circle class="dot ${k}" cx="${x.toFixed(1)}" cy="${geo.Y(p[k]).toFixed(1)}" r="4"/>`).join('')}`;
+  tip.hidden = false;
+  tip.innerHTML = `<div class="muted">${local(p.t).slice(11, 16)} ${esc(HUB.tz.label)} · after ${esc(flightNo(p.id))}</div>
+    <div><i class="sw plan"></i>Agent <b class="num">${moneySigned(p.plan)}</b></div>
+    <div><i class="sw always"></i>Always hold <b class="num">${moneySigned(p.always)}</b></div>
+    <div><i class="sw never"></i>Never hold <b class="num">$0</b></div>`;
+  const box = $('impactChart').getBoundingClientRect();
+  const sx = box.width / geo.W;
+  const left = x * sx;
+  tip.style.left = `${Math.min(box.width - tip.offsetWidth - 4, Math.max(4, left + 10 + tip.offsetWidth > box.width ? left - tip.offsetWidth - 10 : left + 10))}px`;
+}
+$('impactChart').addEventListener('pointermove', (e) => {
+  const geo = impactGeom;
+  const svg = $('impactChart').querySelector('svg');
+  if (!geo || !svg) return;
+  const r = svg.getBoundingClientRect();
+  const x = ((e.clientX - r.left) / r.width) * geo.W;
+  if (x < geo.pad.l || x > geo.W - geo.pad.r) return;
+  showImpactTip(geo.x0 + ((x - geo.pad.l) / (geo.W - geo.pad.l - geo.pad.r)) * (geo.x1 - geo.x0));
+});
+$('impactChart').addEventListener('pointerleave', () => {
+  impactHoverT = null;
+  $('impactChart').querySelector('.cross')?.setAttribute('hidden', '');
+  const tip = $('impactChart').querySelector('.impact-tip');
+  if (tip) tip.hidden = true;
+});
+// Redraw at the new width (the chart is drawn at its pixel size so text stays crisp).
+let impactWidth = 0;
+new ResizeObserver(() => {
+  const w = Math.round($('impactChart').clientWidth);
+  if (w === impactWidth) return;
+  impactWidth = w;
+  if (state?.impact?.flights) renderImpact(state.impact);
+}).observe($('impactChart'));

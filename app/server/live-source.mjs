@@ -9,6 +9,7 @@
 // aggregations happen upstream in Flink, or in buildHubView for the fallback path.
 
 import { buildHubView, formatTs } from '../shared/hub.mjs';
+import { ImpactLedger } from '../shared/impact.mjs';
 import { id, lit } from './lightning.mjs';
 
 const H = 3600_000;
@@ -23,6 +24,7 @@ export class LiveSource {
     this.tables = {};
     this.status = { ok: false, lastRefresh: null, errors: {}, pipeline: {}, latencyMs: null, queries: 0 };
     this.activity = [];
+    this.ledger = new ImpactLedger();
     this.seenRequests = new Set();
     this.timer = null;
   }
@@ -147,7 +149,10 @@ export class LiveSource {
 
   view(actions, policyOverrides = null) {
     const passenger_state = (this.tables.passenger_state || []).filter((p) => String(p.risk).toUpperCase() === 'HIGH');
-    return buildHubView({ ...this.tables, passenger_state }, { nowMs: Date.now(), actions, hub: this.hub, policyOverrides });
+    const nowMs = Date.now();
+    const view = buildHubView({ ...this.tables, passenger_state }, { nowMs, actions, hub: this.hub, policyOverrides });
+    this.ledger.observe(view.candidates, nowMs);
+    return { ...view, impact: this.ledger.summary(nowMs) };
   }
 
   async passenger(passengerId) {

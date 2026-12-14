@@ -356,6 +356,16 @@ test('airport switcher: every hub is complete, and the server runs a simulator p
     assert.equal(r.status, 200);
     assert.equal((await state('?hub=KNO')).candidates.find((c) => c.outboundFlightId === flight)?.action?.action, 'APPROVE');
     assert.ok(!(await state()).candidates.some((c) => c.action), 'CGK has no KNO approvals');
+    // Scenarios and bulk approval go to the hub named too; bulk approval re-checks every flight.
+    const post = (path, body) => fetch(`http://127.0.0.1:${port}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const sc = await post('/api/sim/scenario?hub=KNO', { name: 'groundstop' });
+    assert.equal(sc.status, 200);
+    assert.equal((await sc.json()).scenario, 'groundstop');
+    assert.equal((await post('/api/sim/scenario?hub=KNO', { name: 'nope' })).status, 400);
+    const bulk = await (await post('/api/action/bulk?hub=KNO', { flights: [flight] })).json();
+    assert.deepEqual(bulk.approved, []);
+    assert.deepEqual(bulk.skipped, [{ flight, reason: 'already decided' }]);
+    assert.ok('impact' in kno && 'totals' in kno.impact, 'state carries the impact summary');
   } finally {
     child.kill();
   }

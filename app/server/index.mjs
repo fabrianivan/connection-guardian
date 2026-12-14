@@ -10,7 +10,7 @@ import { loadConfig, ROOT } from './config.mjs';
 import { LightningQueryApi, RtceMcpClient, basicAuth } from './lightning.mjs';
 import { LiveSource } from './live-source.mjs';
 import { SimSource } from '../shared/sim-source.mjs';
-import { HUBS, actionRecord, parseWhatIf } from '../shared/hub.mjs';
+import { HUBS, actionRecord, parseWhatIf, approvalBlocker } from '../shared/hub.mjs';
 
 const cfg = loadConfig();
 const PUBLIC = join(ROOT, 'app', 'public');
@@ -111,6 +111,46 @@ function stateBody({ source, actions }, whatIf = null) {
   };
 }
 
+/** Record a controller's approve/override: apply it to the source, publish it, log it. */
+async function applyAction(hub, view, { flight, action, note = '', whatIf = null }) {
+  const { source, actions, audit } = hub;
+  const c = view.candidates.find((x) => x.outboundFlightId === flight);
+  const record = actionRecord(c, { flight, action, note, whatIf, at: new Date(source.now ? source.now() : Date.now()).toISOString() });
+  if (source.applyAction) source.applyAction(flight, action, note);
+  const pub = cfg.mode === 'live' ? await publishAction(record) : { published: false, reason: 'simulation' };
+  actions[flight] = { ...record, ...pub };
+  audit.unshift(actions[flight]);
+  if (audit.length > 500) audit.length = 500;
+  if (cfg.mode === 'live') {
+    actionLog.unshift({ ts: record.at, kind: 'action', text: `${action === 'APPROVE' ? 'Approved' : 'Overridden'}: ${flight.split('-')[0]}${pub.published ? ` → ${pub.topic}` : ''}` });
+  }
+  return actions[flight];
+}
+
+/**
+ * Approve every listed flight (all flights when none are listed) that may be approved in bulk:
+ * decided, current, not acted on and matching the cost model (approvalBlocker). Each flight is
+ * checked again here, so one that changed after the controller clicked is skipped with the reason.
+ */
+async function bulkApprove(hub, { flights = null, whatIf = null }) {
+  const view = hub.source.view(hub.actions);
+  const listed = Array.isArray(flights);
+  const wanted = [...new Set(listed ? flights.map(String) : view.candidates.map((c) => c.outboundFlightId))];
+  const approved = [];
+  const skipped = [];
+  for (const flight of wanted) {
+    const c = view.candidates.find((x) => x.outboundFlightId === flight);
+    const why = hub.actions[flight] ? 'already decided' : approvalBlocker(c);
+    if (why) {
+      if (listed) skipped.push({ flight, reason: why });
+      continue;
+    }
+    await applyAction(hub, view, { flight, action: 'APPROVE', note: 'bulk approval', whatIf });
+    approved.push(flight);
+  }
+  return { ok: true, approved, skipped };
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
   const p = url.pathname;
@@ -132,22 +172,18 @@ const server = createServer(async (req, res) => {
     if (req.method === 'POST' && p === '/api/action') {
       const { flight, action, note = '', whatIf = null } = await readBody(req);
       if (!flight || !['APPROVE', 'OVERRIDE'].includes(action)) return send(res, 400, { error: 'flight and action (APPROVE|OVERRIDE) required' });
-      const view = source.view(actions);
-      const c = view.candidates.find((x) => x.outboundFlightId === flight);
-      const record = actionRecord(c, { flight, action, note, whatIf, at: new Date(source.now ? source.now() : Date.now()).toISOString() });
-      if (source.applyAction) source.applyAction(flight, action, note);
-      const pub = cfg.mode === 'live' ? await publishAction(record) : { published: false, reason: 'simulation' };
-      actions[flight] = { ...record, ...pub };
-      audit.unshift(actions[flight]);
-      if (audit.length > 500) audit.length = 500;
-      if (cfg.mode === 'live') {
-        actionLog.unshift({ ts: record.at, kind: 'action', text: `${action === 'APPROVE' ? 'Approved' : 'Overridden'}: ${flight.split('-')[0]}${pub.published ? ` → ${pub.topic}` : ''}` });
-      }
-      return send(res, 200, { ok: true, ...actions[flight] });
+      return send(res, 200, { ok: true, ...(await applyAction(hub, source.view(actions), { flight, action, note, whatIf })) });
     }
+    if (req.method === 'POST' && p === '/api/action/bulk') return send(res, 200, await bulkApprove(hub, await readBody(req)));
     if (req.method === 'POST' && p === '/api/sim/disrupt') {
       if (!source.disrupt) return send(res, 400, { error: 'only in simulation mode' });
       return send(res, 200, { held: source.disrupt() });
+    }
+    if (req.method === 'POST' && p === '/api/sim/scenario') {
+      if (!source.scenario) return send(res, 400, { error: 'only in simulation mode' });
+      const { name } = await readBody(req);
+      const result = source.scenario(String(name || ''));
+      return result ? send(res, 200, result) : send(res, 400, { error: 'unknown scenario' });
     }
     if (req.method === 'POST' && p === '/api/sim/speed') {
       if (!source.setSpeed) return send(res, 400, { error: 'only in simulation mode' });

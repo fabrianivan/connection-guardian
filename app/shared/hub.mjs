@@ -207,6 +207,12 @@ const num = (v, d = null) => {
   return Number.isFinite(n) ? n : d;
 };
 
+/**
+ * Minutes before departure by which a controller has to act on a decision: after that the doors
+ * close and a hold can no longer be arranged. Each candidate carries its countdown to this point.
+ */
+export const DECISION_LEAD_MIN = 10;
+
 const GROUND_STAGES = new Set(['LANDED', 'AT_GATE', 'PARKED', 'ARRIVED', 'SCHEDULED', 'CANCELLED']);
 const GONE = new Set(['DEPARTED', 'LANDED', 'CANCELLED', 'ARRIVED', 'IN_AIR']);
 
@@ -332,6 +338,7 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode
     const alt = std != null ? nextDeparture(flights, destination, std, outId, hubCode) : null;
     const alternativeWaitMin = alt ? Math.round((alt.std - std) / 60000) : null;
     const turnBufferMin = num(f.turn_buffer_min, undefined);
+    const gateChangeMin = num(f.gate_change_min, 0);
     const baseline = evaluateHold({ banks, outboundStatus: status, alternativeWaitMin, hotels, turnBufferMin }, policy);
     const agentRow = decisionsByFlight.get(outId);
     const decision = agentDecisionFromRow(agentRow);
@@ -346,6 +353,13 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode
         inboundEta: b.inboundEta || inF.estimated_arrival || null,
       };
     });
+    const verdict = actions[outId]
+      ? { verdict: actions[outId].action === 'APPROVE' ? 'APPLIED' : 'OVERRIDDEN', reasons: [] }
+      : guardrail(decision, baseline);
+    // A decision waits on the controller when it is a hold (nothing happens until it is approved)
+    // or when the guardrail asks for review; the countdown runs to DECISION_LEAD_MIN before ETD.
+    const deadline = etd != null ? etd - DECISION_LEAD_MIN * 60000 : null;
+    const needsAction = Boolean(decision && !actions[outId] && (String(decision.decision).toUpperCase() === 'HOLD' || verdict.verdict === 'REVIEW'));
     candidates.push({
       outboundFlightId: outId,
       destination,
@@ -359,10 +373,12 @@ export function buildHubView(t, { nowMs = Date.now(), actions = {}, hub: hubCode
       baseline: { ...baseline, banks: undefined },
       decision,
       decisionStale: Boolean(decision && decision.paxAtRiskSeen != null && decision.paxAtRiskSeen !== baseline.paxAtRisk && !actions[outId]),
-      guardrail: actions[outId]
-        ? { verdict: actions[outId].action === 'APPROVE' ? 'APPLIED' : 'OVERRIDDEN', reasons: [] }
-        : guardrail(decision, baseline),
+      guardrail: verdict,
+      needsAction,
+      deadlineAt: deadline != null ? new Date(deadline).toISOString() : null,
+      minutesToDeadline: deadline != null ? Math.round((deadline - nowMs) / 60000) : null,
       turnBufferMin: turnBufferMin ?? policy.turnBufferMinutes,
+      gateChangeMin,
       action: actions[outId] || null,
     });
   }
@@ -460,6 +476,20 @@ export function actionRecord(c, { flight, action, note = '', at = new Date().toI
     decided_by: 'ops-controller',
     at,
   };
+}
+
+/**
+ * Why a card cannot be approved in bulk, or null when it can: the agent has decided, nobody has
+ * acted on it, the decision is current and it matches the cost model. Bulk approval re-checks this
+ * on the server, so a card that changed after the controller clicked is skipped, not approved.
+ */
+export function approvalBlocker(c) {
+  if (!c) return 'no longer at risk';
+  if (c.action) return 'already decided';
+  if (!c.decision) return 'agent still deciding';
+  if (c.decisionStale) return 'agent re-assessing';
+  if (c.guardrail?.verdict !== 'AGREES') return 'needs review';
+  return null;
 }
 
 /** Parse the what-if query parameter (JSON object of policy overrides); null when absent or bad. */

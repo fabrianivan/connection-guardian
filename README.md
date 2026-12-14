@@ -58,6 +58,9 @@ flowchart LR
    - **What-if**: sliders for hold cost, hold cap, churn, knock-on and sprint success re-run the cost model on the queue (`/api/state?whatif={...}`, per viewer). The agent keeps its own policy, so cards it now disagrees with show REVIEW.
    - **On phones**: the title row and a section bar stay on screen (jump to any panel; the hub clock and a dot while decisions wait for review), the simulator controls scroll away, the decision queue comes first, and an arrow takes you back to the top. In simulation the header shows a blinking “live” next to the Simulation badge.
    - **Decision log**: every approve/override with the agent's and the cost model's verdicts, the guardrail reasons and the controller's note (`/api/audit`), the agent's agreement rate, and a CSV download.
+   - **Impact today**: passengers protected and net cost of the agent's plan next to two baselines, *never hold* (the $0 line) and *always hold* (every outbound waits for its slowest bank), with a running chart over the day's departures. Flights still to depart are dashed; hover for the totals after any flight. An override counts as never holding that flight. The ledger keeps 24 hours ([`app/shared/impact.mjs`](app/shared/impact.mjs)).
+   - **Faster review**: **Approve N agreed** approves, after one confirmation, every open decision the cost model agrees with (`POST /api/action/bulk`). The server checks each flight again, so cards that need review, are still being decided, or were already decided are skipped and listed. On a keyboard: J/K move through the queue, Enter opens a card, A approves, O overrides, T opens the agent trace, 1–4 pick a filter, ? lists the keys.
+   - **Deadlines**: a decision that waits for the controller (a hold, or a REVIEW) shows how long is left to act, up to 10 minutes before the outbound's departure; under 5 minutes it turns amber, then red. **Alerts** (off by default, remembered per browser) chime once per flight when it enters the last 5 minutes and, while the tab is in the background, show a browser notification.
 
 ## Run it
 
@@ -94,7 +97,14 @@ Open http://localhost:8787. The simulator produces the same table rows and colum
 - **Local time:** clocks and passenger messages show WIB.
 - **Radar:** draws the Indonesian coastlines on a scale fitted to the archipelago.
 
-Use **Inject ATC hold** to put more arrivals into holding, and the speed selector to run the clock faster. Outside the busy part of the daily bank (about 06:00–21:00 WIB) the simulated clock starts three hours into the next bank, so there is always traffic.
+Use **Inject ATC hold** to put more arrivals into holding, and the speed selector to run the clock faster. The arrow next to it opens more disruptions (`POST /api/sim/scenario {"name": …}`):
+
+- **ATC hold**: three arrivals hold for 30–70 minutes.
+- **Thunderstorm**: up to five arrivals within 50 minutes of the hub hold for 35–85 minutes.
+- **Ground stop**: up to five flights to the hub that have not left their origin wait 30–60 minutes there.
+- **Gate change**: the two busiest departures with tight connections (45–67 minutes) move to a far pier, so every connection to them needs 12 more minutes of walking.
+
+Outside the busy part of the daily bank (about 06:00–21:00 WIB) the simulated clock starts three hours into the next bank, so there is always traffic.
 
 **Airport switcher.** The dropdown under the title switches between five hubs: CGK Jakarta, DPS Bali, UPG Makassar, KNO Medan and SFO San Francisco. Each hub has its own spokes, block times, partner hotels and local clock (WIB, WITA or UTC). The server runs one simulator per hub, started the first time the dashboard asks for it (`/api/state?hub=DPS`), so approvals stay with their hub. In live mode the switcher shows the one hub the Confluent pipeline computes and is locked.
 
@@ -176,7 +186,7 @@ npm run teardown -- --yes --infra
 npm test
 ```
 
-33 tests:
+44 tests:
 
 - the cost model and guardrail
 - Lightning response parsing for both transports, including the Query API's 202 → poll → presigned-result flow and MCP sessions over SSE
@@ -185,6 +195,7 @@ npm test
 - the simulator at every hub, including the CGK spokes, WIB messages and radar, and traffic at every hour
 - the airport switcher: complete hub profiles, and the server's per-hub simulators and approvals
 - the static build and the browser API behind the hosted demo
+- the disruption scenarios, decision deadlines, bulk approval and the impact ledger, on the server and in the browser API
 - live mode end to end against a fake Lightning Query API, which also checks that only Lightning-supported SQL is sent (no joins or aggregates)
 
 ## Demo script (3 minutes)
@@ -192,7 +203,7 @@ npm test
 1. **The problem (30 s).** Radar over Java: three arrivals holding in thunderstorms over the Java Sea. KPI tiles: how many connecting passengers are at risk across how many outbound flights.
 2. **One decision (60 s).** Take the top card. Show the inbound banks, how many minutes each needs, and the cap. Read the verdict: hold N minutes, protected vs rebooked, net benefit, and the rationale with its numbers. Open **Agent trace**: the prompt, the four Lightning queries the agent made, and its JSON answer.
 3. **The opposite call (30 s).** A card that says **DEPART ON TIME**: the needed hold is above the cap, so passengers are rebooked on the next flight to the same city. When the wait is over 6 h, rooms are blocked at the cheapest partner hotel near CGK with space (Orchardz Hotel Bandara is sold out), before they land.
-4. **Change the world (30 s).** Press **Inject ATC hold**. New banks go at risk, the cards say *re-assessing*, and new decisions arrive within seconds.
+4. **Change the world (30 s).** Press **Inject ATC hold**, or pick **Thunderstorm** from the arrow beside it. New banks go at risk, the cards say *re-assessing*, and new decisions arrive within seconds.
 5. **Close the loop (30 s).** **Approve** a hold: the outbound ETD moves, and the activity feed logs it. Look up a passenger to show the message they get, with times in WIB.
 
 ## Status and assumptions

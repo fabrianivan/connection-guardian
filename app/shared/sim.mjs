@@ -16,6 +16,16 @@ import { banksFromPassengers, nextDeparture, parseTs } from './hub.mjs';
 const MIN = 60_000;
 const HOLD_FIX_NM = 124;
 const FINAL_APPROACH_MIN = 25;
+// A gate change to a far pier: connecting passengers need this many minutes more.
+const FAR_PIER_WALK_MIN = 12;
+
+/** Disruption scenarios the dashboard can start, in menu order. */
+export const SCENARIOS = Object.freeze({
+  atc: 'ATC hold: three arrivals into holding',
+  storm: 'Thunderstorm over the hub: up to five arrivals hold longer',
+  groundstop: 'Ground stop: flights to the hub held at their origin',
+  gatechange: 'Gate change: two departures move to a far pier',
+});
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -140,12 +150,12 @@ export class HubSim {
   }
 
   /** Put airborne inbound flights that are due soon into a holding pattern. */
-  injectDisruption({ count = 3, minHold = 30, maxHold = 75, immediate = false, label = `ATC ground delay program at ${this.hub}: arrivals holding` } = {}) {
+  injectDisruption({ count = 3, minHold = 30, maxHold = 75, immediate = false, aheadMin = 25, label = `ATC ground delay program at ${this.hub}: arrivals holding` } = {}) {
     const now = this.now();
     const r = mulberry32(hashStr(`${this.seed}-wx-${Math.floor(now / MIN)}`));
     const eligible = [...this.flights.values()]
       .filter((f) => f.destination === this.hub && f.etd < now && f.eta > now + 5 * MIN && !f.holdUntil)
-      .filter((f) => { const fix = this.#fixTime(f); return fix > now - 15 * MIN && fix < now + 25 * MIN; })
+      .filter((f) => { const fix = this.#fixTime(f); return fix > now - 15 * MIN && fix < now + aheadMin * MIN; })
       .sort((a, b) => a.eta - b.eta)
       .slice(0, count + 2);
     const picked = [];
@@ -159,6 +169,53 @@ export class HubSim {
     }
     if (picked.length) this.#log('disruption', `${label}: ${picked.map((f) => f.id.split('-')[0]).join(', ')}`);
     return picked.map((f) => f.id);
+  }
+
+  /**
+   * Start a disruption scenario (see SCENARIOS). Returns what changed, or null for an unknown name.
+   * storm: a longer, wider wave of holding than the ATC hold. groundstop: flights to the hub that
+   * have not left yet wait 30-60 min at their origin. gatechange: the two departures with the most
+   * connecting passengers on fair connections move to a far pier, so those connections get tight.
+   */
+  scenario(name) {
+    if (!Object.hasOwn(SCENARIOS, name)) return null;
+    const now = this.now();
+    const r = mulberry32(hashStr(`${this.seed}-${name}-${Math.floor(now / MIN)}`));
+    let flights = [];
+    if (name === 'atc') flights = this.injectDisruption({ count: 3, minHold: 30, maxHold: 70 });
+    if (name === 'storm') {
+      flights = this.injectDisruption({ count: 5, minHold: 35, maxHold: 85, aheadMin: 50, label: `Thunderstorm cell over ${this.hub}: arrivals in holding` });
+    }
+    if (name === 'groundstop') {
+      const due = [...this.flights.values()]
+        .filter((f) => f.destination === this.hub && f.etd > now && f.etd <= now + 90 * MIN && !f.groundStopMin)
+        .sort((a, b) => a.etd - b.etd)
+        .slice(0, 5);
+      for (const f of due) {
+        const d = Math.round(30 + r() * 30);
+        f.groundStopMin = d;
+        f.etd += d * MIN;
+        f.eta += d * MIN;
+      }
+      flights = due.map((f) => f.id);
+      if (due.length) this.#log('disruption', `ATC ground stop for ${this.hub}: ${due.map((f) => `${f.id.split('-')[0]} (${f.origin}, +${f.groundStopMin} min)`).join(', ')} held at origin`);
+    }
+    if (name === 'gatechange') {
+      const fair = new Map();
+      for (const p of this.#passengerState(now)) {
+        if (p.connection_minutes < POLICY.riskThresholdMinutes || p.connection_minutes > POLICY.riskThresholdMinutes + FAR_PIER_WALK_MIN + 10) continue;
+        fair.set(p.connecting_flight_id, (fair.get(p.connecting_flight_id) || 0) + 1);
+      }
+      const picked = [...fair]
+        .map(([id, n]) => [this.flights.get(id), n])
+        .filter(([f]) => f && !f.walkPenaltyMin && !this.locked.has(f.id) && f.etd > now + 30 * MIN)
+        .sort((a, b) => b[1] - a[1] || a[0].etd - b[0].etd)
+        .slice(0, 2);
+      for (const [f] of picked) f.walkPenaltyMin = FAR_PIER_WALK_MIN;
+      flights = picked.map(([f]) => f.id);
+      if (picked.length) this.#log('disruption', `Gate change: ${picked.map(([f, n]) => `${f.id.split('-')[0]} to ${f.destination} (${n} connecting)`).join(', ')} moved to a far pier, ${FAR_PIER_WALK_MIN} min more to walk`);
+    }
+    return { scenario: name, label: SCENARIOS[name], flights };
   }
 
   #fixTime(f) {
@@ -242,6 +299,7 @@ export class HubSim {
       scheduled_departure: formatTs(f.std), scheduled_arrival: formatTs(f.sta),
       estimated_departure: formatTs(f.etd), estimated_arrival: formatTs(f.eta), status: this.#status(f, now),
       ...(f.turnBufferMin != null ? { turn_buffer_min: f.turnBufferMin } : {}),
+      ...(f.walkPenaltyMin ? { gate_change_min: f.walkPenaltyMin } : {}),
     }));
   }
 
@@ -268,7 +326,8 @@ export class HubSim {
       for (const p of this.#passengers(inbound)) {
         const out = this.flights.get(p.outbound);
         if (!out || out.etd <= now) continue;
-        const conn = Math.round((out.etd - inbound.eta) / MIN);
+        // A gate change to a far pier eats into every connection to that flight.
+        const conn = Math.round((out.etd - inbound.eta) / MIN) - (out.walkPenaltyMin || 0);
         rows.push({
           key: p.key, inbound_flight_id: inbound.id, inbound_seat: p.inSeat, connecting_flight_id: out.id,
           connecting_seat: p.outSeat, final_destination: out.destination, connection_minutes: conn,

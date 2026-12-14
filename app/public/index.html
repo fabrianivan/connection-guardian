@@ -23,7 +23,11 @@
       <span id="fresh" class="muted"></span>
       <span id="clock" class="clock"></span>
       <div id="simControls" class="sim-controls" hidden>
-        <button id="disrupt" class="btn warn" title="Put three arriving flights into a holding pattern">⛈ Inject ATC hold</button>
+        <div class="split" id="scenarioWrap">
+          <button id="disrupt" class="btn warn" title="Put three arriving flights into a holding pattern">⛈ <span class="lbl-long">Inject </span>ATC hold</button>
+          <button id="scenarioBtn" class="btn warn caret" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="scenarioMenu" aria-label="More disruption scenarios" title="More disruption scenarios"><svg viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+          <div id="scenarioMenu" class="menu" role="menu" aria-label="Disruption scenarios" hidden></div>
+        </div>
         <label class="speed"><span class="speed-label">Speed</span>
           <select id="speed" aria-label="Simulation speed"><option value="1">1×</option><option value="5">5×</option><option value="15">15×</option></select>
         </label>
@@ -37,6 +41,7 @@
       <a href="#kpis" data-sec="kpis">Overview</a>
       <a href="#queuePanel" data-sec="queuePanel">Queue <span class="n" id="mNavQueue"></span></a>
       <a href="#radarPanel" data-sec="radarPanel">Radar</a>
+      <a href="#impactPanel" data-sec="impactPanel">Impact</a>
       <a href="#hotelsPanel" data-sec="hotelsPanel">Hotels</a>
       <a href="#paxPanel" data-sec="paxPanel">Lookup</a>
       <a href="#whatIfPanel" data-sec="whatIfPanel">What-if</a>
@@ -67,6 +72,11 @@
         <div id="queueFilters" class="segmented" role="group" aria-label="Filter decisions"></div>
         <button id="expandAll" class="btn small ghost" type="button">Expand all</button>
       </div>
+      <div class="queue-actions">
+        <button id="approveAgreed" class="btn small approve-all" type="button" disabled title="Approve every decision that matches the cost model">✓ Approve agreed</button>
+        <button id="alertsBtn" class="btn small ghost" type="button" aria-pressed="false" title="Sound and a notification when a decision is about to run out of time">Alerts off</button>
+        <button id="keysBtn" class="btn small ghost keys-btn" type="button" title="Keyboard shortcuts (?)">⌨ Shortcuts</button>
+      </div>
       <div class="gauge-legend" aria-hidden="true">
         <span><i class="sw ok"></i>escort only</span><span><i class="sw hold"></i>hold within cap</span><span><i class="sw over"></i>beyond cap</span><span><i class="tick"></i>hold cap</span>
       </div>
@@ -76,6 +86,12 @@
     </section>
 
     <aside class="side">
+      <section class="panel" id="impactPanel">
+        <div class="panel-head"><h2>Impact today</h2><span class="muted">net vs never holding</span></div>
+        <div id="impactStats"></div>
+        <div id="impactChart" class="impact-chart"></div>
+        <p id="impactNote" class="muted small impact-note"></p>
+      </section>
       <section class="panel" id="hotelsPanel">
         <div class="panel-head"><h2>Partner hotels</h2><span class="muted">hotel_inventory</span></div>
         <div id="hotels"></div>
@@ -114,6 +130,24 @@
     <p class="muted small">From the <span class="mono">agent_events</span> Lightning Table: every prompt, tool call and model response of <span class="mono">hold_or_go_agent</span> for this decision.</p>
     <ol id="traceSteps" class="trace"></ol>
   </dialog>
+
+  <dialog id="keysDialog" class="keys-dialog">
+    <div class="dialog-head">
+      <h2>Keyboard shortcuts</h2>
+      <button class="btn ghost" id="keysClose" aria-label="Close">✕</button>
+    </div>
+    <dl class="keys">
+      <dt><kbd>J</kbd> <kbd>K</kbd></dt><dd>Next / previous flight in the queue</dd>
+      <dt><kbd>Enter</kbd></dt><dd>Open or close the selected flight</dd>
+      <dt><kbd>A</kbd></dt><dd>Approve the selected flight's decision</dd>
+      <dt><kbd>O</kbd></dt><dd>Override it, with a note</dd>
+      <dt><kbd>T</kbd></dt><dd>Show the agent trace</dd>
+      <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Filter: all, hold, go, review</dd>
+      <dt><kbd>?</kbd></dt><dd>This list</dd>
+    </dl>
+  </dialog>
+
+  <div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 
   <button id="toTop" class="to-top" type="button" aria-label="Back to top" hidden>
     <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M4.5 9.5 10 4l5.5 5.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>

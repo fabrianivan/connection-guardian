@@ -1,11 +1,12 @@
 // Simulation data source: same interface as LiveSource, backed by HubSim. Runs in Node (app/server)
 // and in the browser (the static build that Vercel serves).
 
-import { HubSim, activeStartMs } from './sim.mjs';
-import { buildHubView, actionRecord, parseWhatIf } from './hub.mjs';
+import { HubSim, activeStartMs, SCENARIOS } from './sim.mjs';
+import { buildHubView, actionRecord, parseWhatIf, approvalBlocker } from './hub.mjs';
+import { ImpactLedger } from './impact.mjs';
 
 // Re-exported for the browser API (app/public/local-api.js).
-export { actionRecord, parseWhatIf };
+export { actionRecord, parseWhatIf, approvalBlocker, SCENARIOS };
 
 export class SimSource {
   constructor({ speed = 1, seed = 42, hub = 'SFO', startMs = activeStartMs(hub) } = {}) {
@@ -13,6 +14,7 @@ export class SimSource {
     this.hub = this.sim.hub;
     this.status = { ok: true, lastRefresh: null, errors: {}, pipeline: { connection_banks: true, hold_decisions: true, agent_events: true }, latencyMs: 0, queries: 0 };
     this.timer = null;
+    this.ledger = new ImpactLedger();
   }
 
   mode() {
@@ -41,8 +43,12 @@ export class SimSource {
 
   view(actions, policyOverrides = null) {
     const t = this.sim.tables();
+    const nowMs = this.sim.now();
     const passenger_state = t.passenger_state.filter((p) => p.risk === 'HIGH');
-    return buildHubView({ ...t, passenger_state }, { nowMs: this.sim.now(), actions, hub: this.hub, policyOverrides });
+    const view = buildHubView({ ...t, passenger_state }, { nowMs, actions, hub: this.hub, policyOverrides });
+    // The ledger reads the agent's decisions and the default policy only, so any view can feed it.
+    this.ledger.observe(view.candidates, nowMs);
+    return { ...view, impact: this.ledger.summary(nowMs) };
   }
 
   async passenger(passengerId) {
@@ -61,6 +67,11 @@ export class SimSource {
 
   disrupt() {
     return this.sim.injectDisruption({ count: 3, minHold: 30, maxHold: 70 });
+  }
+
+  /** Start a disruption scenario by name (see SCENARIOS); null for an unknown name. */
+  scenario(name) {
+    return this.sim.scenario(name);
   }
 
   setSpeed(speed) {

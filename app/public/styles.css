@@ -385,3 +385,111 @@ dialog::backdrop { background: rgba(3, 6, 14, .7); }
 /* --- decision log ---------------------------------------------------------------------- */
 .audit-stats { margin: 6px 0 8px; }
 .activity.audit { max-height: 200px; }
+
+/* --- disruption scenarios: the ATC hold button with a menu of more scenarios ------------ */
+.split { position: relative; display: inline-flex; }
+.split > #disrupt { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.split > .caret { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; padding: 6px 9px; display: grid; place-items: center; }
+.caret svg { width: 10px; height: 6px; transition: transform .15s; }
+.caret[aria-expanded="true"] svg { transform: rotate(180deg); }
+.menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 20; width: 270px; padding: 6px; display: grid; gap: 2px;
+  background: var(--panel); border: 1px solid #2c3d60; border-radius: 12px; box-shadow: 0 12px 32px rgba(0, 0, 0, .5);
+}
+.menu button { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; color: var(--text); font: inherit; padding: 8px 10px; cursor: pointer; }
+.menu button:hover, .menu button:focus-visible { background: var(--panel-2); outline: none; }
+.menu .ic { font-size: 16px; line-height: 1.25; }
+.menu .txt { display: grid; }
+.menu .txt b { font-size: 13px; font-weight: 650; }
+.menu .txt span { color: var(--muted); font-size: 12px; }
+
+/* --- queue actions: bulk approval, alerts, shortcuts ------------------------------------ */
+.queue-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: -2px 0 10px; }
+.btn.approve-all { color: var(--green); border-color: #1f5a43; background: transparent; }
+.btn.approve-all:not(:disabled):hover { background: #0f2a20; border-color: var(--green); }
+#alertsBtn.on { color: var(--amber); border-color: #5b4520; }
+.keys-btn { margin-left: auto; }
+@media (hover: none) { .keys-btn { display: none; } }
+.card.sel { box-shadow: 0 0 0 1px #2f8fa6; }
+
+/* Countdown to the decision deadline (DECISION_LEAD_MIN before departure). */
+.due {
+  display: inline-flex; align-items: center; gap: 4px; margin-right: 8px; padding: 0 7px; border-radius: 999px; border: 1px solid var(--line);
+  color: #c9d3ea; font-size: 11px; font-weight: 700; line-height: 1.6; white-space: nowrap; font-variant-numeric: tabular-nums; vertical-align: 1px;
+}
+.due svg { width: 11px; height: 11px; flex: none; }
+.due.soon { color: var(--amber); border-color: #6b4f1c; background: #2a1f0b; }
+.due.late { color: var(--red); border-color: #6b2f2f; background: #2c1414; }
+
+/* --- toasts ---------------------------------------------------------------------------- */
+.toasts { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 30; display: grid; gap: 8px; width: min(520px, calc(100vw - 24px)); pointer-events: none; }
+.toast {
+  pointer-events: auto; display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 14px; border-radius: 10px; font-size: 13px;
+  background: #18233b; border: 1px solid #2c3d60; color: var(--text); box-shadow: 0 10px 28px rgba(0, 0, 0, .45); animation: toast-in .18s ease-out;
+}
+.toast .msg { flex: 1; min-width: 0; }
+.toast.alert { background: #2a1f0b; border-color: #6b4f1c; color: #ffe3b0; }
+.toast .x { background: none; border: 0; color: var(--muted); font: inherit; padding: 2px 6px; cursor: pointer; }
+.toast .x:hover { color: var(--text); }
+@keyframes toast-in { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+
+/* --- impact today ---------------------------------------------------------------------- */
+.impact-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.impact-table th, .impact-table td { padding: 5px 0; border-top: 1px solid #1d2943; text-align: right; font-weight: 500; }
+.impact-table thead th { border-top: 0; padding-top: 0; color: var(--muted); font-size: 11px; font-weight: 600; }
+.impact-table th[scope="row"], .impact-table thead th:first-child { text-align: left; }
+.impact-table th[scope="row"] { font-weight: 600; white-space: nowrap; }
+.impact-table td.best { font-weight: 700; }
+.impact-table .tag { vertical-align: 1px; }
+.sw { display: inline-block; width: 12px; height: 3px; border-radius: 2px; margin-right: 7px; vertical-align: 3px; }
+.sw.plan { background: #9a7cf5; }
+.sw.always { background: #c98a22; }
+.sw.never { background: #6b7a99; }
+.impact-chart { position: relative; margin-top: 12px; }
+.impact-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.impact-chart .grid { stroke: #1d2943; }
+.impact-chart .grid.zero { stroke: #6b7a99; }
+.impact-chart .ax { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.impact-chart .now { stroke: #4a5d86; stroke-dasharray: 2 3; }
+.impact-chart .ln { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.impact-chart .ln.plan { stroke: #9a7cf5; }
+.impact-chart .ln.always { stroke: #c98a22; }
+.impact-chart .ln.future { stroke-dasharray: 4 4; opacity: .75; }
+.impact-chart .dot { stroke: var(--panel); stroke-width: 2; }
+.impact-chart .dot.plan { fill: #9a7cf5; }
+.impact-chart .dot.always { fill: #c98a22; }
+.impact-chart .hit { fill: transparent; cursor: crosshair; }
+.impact-chart .cross line { stroke: #8b97b2; }
+.impact-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 6px; color: var(--muted); font-size: 11.5px; }
+.impact-legend b { color: var(--text); font-weight: 650; }
+.impact-tip {
+  position: absolute; top: 2px; z-index: 2; pointer-events: none; padding: 7px 10px; border-radius: 8px; white-space: nowrap;
+  background: #0d1527; border: 1px solid #2c3d60; font-size: 11.5px; line-height: 1.55; box-shadow: 0 6px 18px rgba(0, 0, 0, .45);
+}
+.impact-tip b { margin-left: 4px; }
+.impact-note { margin: 8px 0 0; }
+
+/* --- keyboard shortcuts dialog --------------------------------------------------------- */
+.keys-dialog { width: min(420px, 94vw); }
+.keys { display: grid; grid-template-columns: auto 1fr; gap: 8px 14px; margin: 12px 0 4px; font-size: 13px; align-items: center; }
+.keys dt { white-space: nowrap; }
+.keys dd { margin: 0; color: #cfd8ea; }
+kbd { display: inline-block; min-width: 20px; padding: 1px 6px; border: 1px solid #2c3d60; border-bottom-width: 2px; border-radius: 5px; background: var(--panel-2); color: var(--text); font: 600 11.5px ui-monospace, Menlo, monospace; text-align: center; }
+
+/* Phones: the split button shares the simulator row; bulk approval gets the width it needs;
+   toasts sit above the back-to-top arrow. */
+@media (max-width: 760px) {
+  .sim-controls .split { flex: 1; min-width: 0; }
+  .sim-controls .split > #disrupt { flex: 1; }
+  .sim-controls .split > .caret { flex: none; padding: 6px 10px; }
+  .menu { width: min(290px, calc(100vw - 24px)); }
+  .queue-actions .approve-all { flex: 1; }
+  .toasts { bottom: calc(68px + env(safe-area-inset-bottom)); }
+}
+/* The narrowest phones: "ATC hold" fits where "Inject ATC hold" would be cut off. */
+@media (max-width: 360px) {
+  .lbl-long { display: none; }
+  .sim-controls .split > #disrupt { padding: 6px 6px; font-size: 12px; }
+  .sim-controls .split > .caret { padding: 6px 7px; }
+}

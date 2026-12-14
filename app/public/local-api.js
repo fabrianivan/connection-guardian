@@ -2,7 +2,7 @@
 // simulation mode, run in the browser. Answers the requests app.js makes with fetch-style Responses,
 // so the dashboard code is identical with and without a server.
 
-import { SimSource, actionRecord, parseWhatIf } from '/shared/sim-source.mjs';
+import { SimSource, actionRecord, parseWhatIf, approvalBlocker } from '/shared/sim-source.mjs';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
@@ -11,6 +11,35 @@ export function createLocalApi(hub) {
   source.start();
   const actions = {};
   const audit = [];
+
+  function applyAction(view, { flight, action, note = '', whatIf = null }) {
+    const c = view.candidates.find((x) => x.outboundFlightId === flight);
+    const record = actionRecord(c, { flight, action, note, whatIf, at: new Date(source.now()).toISOString() });
+    source.applyAction(flight, action, note);
+    actions[flight] = { ...record, published: false, reason: 'simulation' };
+    audit.unshift(actions[flight]);
+    if (audit.length > 500) audit.length = 500;
+    return actions[flight];
+  }
+
+  // Same rules as the server's bulk approval: every flight is checked again before it is approved.
+  function bulkApprove({ flights = null, whatIf = null }) {
+    const view = source.view(actions);
+    const listed = Array.isArray(flights);
+    const wanted = [...new Set(listed ? flights.map(String) : view.candidates.map((c) => c.outboundFlightId))];
+    const approved = [];
+    const skipped = [];
+    for (const flight of wanted) {
+      const why = actions[flight] ? 'already decided' : approvalBlocker(view.candidates.find((x) => x.outboundFlightId === flight));
+      if (why) {
+        if (listed) skipped.push({ flight, reason: why });
+        continue;
+      }
+      applyAction(view, { flight, action: 'APPROVE', note: 'bulk approval', whatIf });
+      approved.push(flight);
+    }
+    return { ok: true, approved, skipped };
+  }
 
   async function api(input, init = {}) {
     const url = new URL(input, location.origin);
@@ -46,15 +75,14 @@ export function createLocalApi(hub) {
     if (method === 'POST' && p === '/api/action') {
       const { flight, action, note = '', whatIf = null } = body;
       if (!flight || !['APPROVE', 'OVERRIDE'].includes(action)) return json({ error: 'flight and action (APPROVE|OVERRIDE) required' }, 400);
-      const c = source.view(actions).candidates.find((x) => x.outboundFlightId === flight);
-      const record = actionRecord(c, { flight, action, note, whatIf, at: new Date(source.now ? source.now() : Date.now()).toISOString() });
-      source.applyAction(flight, action, note);
-      actions[flight] = { ...record, published: false, reason: 'simulation' };
-      audit.unshift(actions[flight]);
-      if (audit.length > 500) audit.length = 500;
-      return json({ ok: true, ...actions[flight] });
+      return json({ ok: true, ...applyAction(source.view(actions), { flight, action, note, whatIf }) });
     }
+    if (method === 'POST' && p === '/api/action/bulk') return json(bulkApprove(body));
     if (method === 'POST' && p === '/api/sim/disrupt') return json({ held: source.disrupt() });
+    if (method === 'POST' && p === '/api/sim/scenario') {
+      const result = source.scenario(String(body.name || ''));
+      return result ? json(result) : json({ error: 'unknown scenario' }, 400);
+    }
     if (method === 'POST' && p === '/api/sim/speed') {
       source.setSpeed(Math.max(1, Math.min(60, Number(body.speed) || 1)));
       return json({ ok: true });
