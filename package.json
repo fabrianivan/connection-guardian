@@ -2,6 +2,11 @@
   "name": "connection-guardian",
   "version": "1.0.0",
   "description": "Hold-or-Go: a Confluent Streaming Agent that protects connecting passengers at an airline hub, served through Lightning Tables",
+  "homepage": "https://connection-guardian.vercel.app",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/fabrianivan/connection-guardian.git"
+  },
   "type": "module",
   "private": true,
   "engines": {
