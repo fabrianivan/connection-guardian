@@ -68,9 +68,11 @@ flowchart LR
 
 <table>
   <tr>
-    <td width="33%" valign="top"><img src="docs/screenshots/scenarios.png" alt="The disruption menu beside Inject ATC hold: ATC hold, Thunderstorm, Ground stop and Gate change"><br><sub><b>Disruption scenarios</b>: the arrow beside Inject ATC hold</sub></td>
-    <td width="33%" valign="top"><img src="docs/screenshots/review-queue.png" alt="The decision queue filtered to holds, each waiting card showing minutes left to decide, with Approve 31 agreed, Alerts and Shortcuts above"><br><sub><b>Faster review</b>: time left to decide, approve everything the cost model agrees with, alerts and shortcuts</sub></td>
-    <td width="33%" valign="top"><img src="docs/screenshots/impact.png" alt="Impact today: agent plan, always hold and never hold, with a running chart and a tooltip showing the totals after one flight"><br><sub><b>Impact today</b>: the agent against never holding and always holding</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/scenarios.png" alt="The disruption menu beside Inject ATC hold: ATC hold, Thunderstorm, Ground stop and Gate change"><br><sub><b>Disruption scenarios</b>: the arrow beside Inject ATC hold</sub></td>
+    <td width="50%" valign="top"><img src="docs/screenshots/impact.png" alt="Impact today: agent plan, always hold and never hold, with a running chart and a tooltip showing the totals after one flight"><br><sub><b>Impact today</b>: the agent against never holding and always holding</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center"><img src="docs/screenshots/review-queue.png" width="640" alt="The decision queue filtered to holds, each waiting card showing minutes left to decide, with Approve 31 agreed, Alerts and Shortcuts above"><br><sub><b>Faster review</b>: time left to decide on each waiting card, one click to approve everything the cost model agrees with, alerts and keyboard shortcuts</sub></td>
   </tr>
 </table>
 
