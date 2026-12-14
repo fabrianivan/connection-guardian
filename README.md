@@ -6,6 +6,8 @@ Here it runs at Jakarta's **Soekarno-Hatta International Airport (CGK)** with 15
 
 **Live demo: https://connection-guardian.vercel.app** (the hub simulator runs in your browser; pick another airport in the header: CGK Jakarta, DPS Bali, UPG Makassar, KNO Medan or SFO San Francisco)
 
+![The dashboard at CGK during a thunderstorm: two arrivals holding on the approach radar, the decision queue with the agent's verdict and rationale, and the Impact today panel comparing the agent with never and always holding](docs/screenshots/dashboard.png)
+
 Built for Streamhouse Builders Day 2026. The dataset in the shared cluster (`flight_status`, `flight_telemetry`, `passenger_itineraries`, `passenger_state`, `hotel_inventory`) is built around an SFO hub, so the Confluent Cloud pipeline runs on SFO data. The same pipeline, cost model and dashboard run at CGK in the simulator and the hosted demo.
 
 ## Why it matters
@@ -61,6 +63,24 @@ flowchart LR
    - **Impact today**: passengers protected and net cost of the agent's plan next to two baselines, *never hold* (the $0 line) and *always hold* (every outbound waits for its slowest bank), with a running chart over the day's departures. Flights still to depart are dashed; hover for the totals after any flight. An override counts as never holding that flight. The ledger keeps 24 hours ([`app/shared/impact.mjs`](app/shared/impact.mjs)).
    - **Faster review**: **Approve N agreed** approves, after one confirmation, every open decision the cost model agrees with (`POST /api/action/bulk`). The server checks each flight again, so cards that need review, are still being decided, or were already decided are skipped and listed. On a keyboard: J/K move through the queue, Enter opens a card, A approves, O overrides, T opens the agent trace, 1–4 pick a filter, ? lists the keys.
    - **Deadlines**: a decision that waits for the controller (a hold, or a REVIEW) shows how long is left to act, up to 10 minutes before the outbound's departure; under 5 minutes it turns amber, then red. **Alerts** (off by default, remembered per browser) chime once per flight when it enters the last 5 minutes and, while the tab is in the background, show a browser notification.
+
+## Screenshots
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><img src="docs/screenshots/scenarios.png" alt="The disruption menu beside Inject ATC hold: ATC hold, Thunderstorm, Ground stop and Gate change"><br><sub><b>Disruption scenarios</b>: the arrow beside Inject ATC hold</sub></td>
+    <td width="33%" valign="top"><img src="docs/screenshots/review-queue.png" alt="The decision queue filtered to holds, each waiting card showing minutes left to decide, with Approve 31 agreed, Alerts and Shortcuts above"><br><sub><b>Faster review</b>: time left to decide, approve everything the cost model agrees with, alerts and shortcuts</sub></td>
+    <td width="33%" valign="top"><img src="docs/screenshots/impact.png" alt="Impact today: agent plan, always hold and never hold, with a running chart and a tooltip showing the totals after one flight"><br><sub><b>Impact today</b>: the agent against never holding and always holding</sub></td>
+  </tr>
+</table>
+
+On a phone the title row and the section bar stay on screen, and the decision queue comes first:
+
+<p>
+  <img src="docs/screenshots/phone.png" width="300" alt="The dashboard on a phone: title row, simulator row, section bar, KPI tiles and the decision queue">
+  &nbsp;
+  <img src="docs/screenshots/phone-impact.png" width="300" alt="The Impact today panel on a phone, reached from the section bar">
+</p>
 
 ## Run it
 
